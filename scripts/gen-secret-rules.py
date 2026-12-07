@@ -165,6 +165,7 @@ def main(path):
     print("//!")
     print("//! `keys` empty: standalone token format, pre-filtered by `keywords`.")
     print("//! `keys` set: matches only when the (normalised) variable name contains one of them.")
+    print("#[allow(dead_code)] // `id` names the gitleaks rule each pattern came from.")
     print("pub struct SecretRule {")
     print("    pub id: &'static str,")
     print("    pub kind: &'static str,")

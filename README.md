@@ -12,6 +12,7 @@ The standalone executable serves both the web UI and API. No Node.js runtime is 
 
 - **HTTP/2:** negotiated automatically over HTTPS (ALPN) on both the client and upstream sides; WebSocket handshakes stay on HTTP/1.1.
 - **HTTP History:** search and filter captured requests, browse large histories with incremental loading and virtual scrolling, bookmark requests, add notes, delete entries, and export JSON or HAR.
+- **Slurp browser:** **Open browser** launches a Chromium-based browser with its own profile that is already proxied through Slurp and trusts its CA (for that browser only), including localhost traffic.
 - **Intercept:** hold requests and responses for inspection, edit HTTP messages, and forward or drop held traffic. Held items have no automatic expiration.
 - **WebSocket:** capture WS/WSS handshakes and bidirectional frames, inspect text or hex payloads, hold frames in Intercept, and send connections to WebSocket Replay.
 - **Replay:** edit requests in multiple tabs, import cURL, Postman collections, Bruno `.bru` files and Burp XML exports, use shared variables and after-response scripts, and review previous sends.
@@ -25,6 +26,18 @@ The standalone executable serves both the web UI and API. No Node.js runtime is 
 - **GraphQL:** load a schema by introspection (or import it), browse queries, mutations and types with search, turn any field into a ready-to-send operation, edit query, variables and headers, and send or hand the request to Replay. Right-click a captured request and choose **Open in GraphQL**.
 - **Workspaces:** organize saved traffic, Replay tabs and testing data locally. Export a workspace to a `.slurp` file (optionally redacting secrets and leaving out authentication profiles or Intruder data) and import it on another machine. Import either creates a new workspace or merges into an existing one, and never overwrites existing data.
 - **MCP:** let AI clients search and read traffic, run passive and active scans, create and edit Replay requests, rename tabs, and send saved requests.
+
+## AI providers
+
+**Settings → AI providers** stores an API key and model for ChatGPT (OpenAI), Claude (Anthropic), Gemini (Google), DeepSeek and a local OpenAI-compatible server such as Ollama, LM Studio or vLLM (`http://127.0.0.1:11434/v1` by default). **Load models** lists the chat models the key can use, **Test** sends one short prompt, and **Use as default** picks the provider Slurp's AI features will call.
+
+- Keys are kept in `~/.slurp/ai-providers.json`, readable only by your user. The UI and API only ever show the last four characters, and MCP clients cannot read them.
+- Cloud providers always use their official endpoint, so a saved key cannot be sent anywhere else. Only the local server URL can be changed.
+- Calls go straight to the provider, not through the Slurp proxy, so keys never appear in HTTP History.
+
+**AI Chat** in the header opens a chat panel on the right side of the window that talks to the default provider. It stays open while you move between pages and shows code blocks with a copy button. Every conversation is saved to `~/.slurp/ai-chats/` (owner-only files, kept on this machine and never part of a workspace export); the clock button lists past chats to search, reopen or delete, and **New chat** starts a fresh one. The 200 most recent chats are kept.
+
+The AI can look at your work through read-only tools: search HTTP History and read a request and its response, list and read Replay tabs, and list Dashboard scan findings. It can create or update **Profiles** for several test accounts (for example admin, user A and user B) from requests captured while signed in as each one: Slurp copies the `Authorization`/API key/CSRF headers and cookies into the profile itself, so the AI only sees header and cookie names, never their values. If you give the AI a username and password instead, it drafts the login request as a Replay tab and shows a **Send and save profile** card; when you click it, Slurp sends the login and keeps the cookies and the token from the JSON response (`access_token`, `token`, `jwt`…) in that account's profile. A token or cookie you paste into the chat can also be saved straight into a profile. It can also **propose** a passive or active scan of a request. The proposal appears as a card, and nothing is sent until you click **Review and configure scan** and start the scan yourself. **Hide cookies and auth headers from the AI** (on by default) replaces `Authorization`, `Cookie`, `Set-Cookie`, API key and CSRF header values with their length before anything reaches the provider. Long bodies are cut to 6,000 characters.
 
 ## Plan
 
@@ -127,10 +140,11 @@ Stop an existing instance before starting another on the same ports. For the CLI
 
 1. Start Slurp and open the authenticated startup URL.
 2. Select a saved workspace or a temporary session. Temporary history is kept in memory and is lost when Slurp stops.
-3. Configure your browser or HTTP client to use `127.0.0.1:8888` as its HTTP/HTTPS proxy, or use the listener address shown in Settings.
-4. For HTTPS and WSS, download Slurp's CA certificate from **CA certificate** in the header or **Settings → HTTPS CA certificate**, then install and trust it in the client or its operating system.
-5. Browse your target and inspect captured requests in **HTTP History**. Open its **WebSocket** tab for WS/WSS connections and frames.
-6. Enable request or response interception in **Intercept** when you need to hold traffic. Right-click a captured request to send it to Replay or copy it as cURL.
+3. The quickest way: click **Open browser** in the header. Slurp launches Chrome, Chromium, Edge or Brave with its own profile, proxied through the listener and trusting the Slurp CA for that browser only, so you can skip steps 4 and 5. **Settings → Slurp browser** also opens it on a start page. Set `SLURP_BROWSER_PATH` to pick another Chromium-based browser. Chrome's own background requests (New Tab page content, omnibox suggestions, model downloads, Safe Browsing and account checks) are turned off in that profile or kept out of HTTP History, so the history only shows the sites you visit.
+4. Otherwise, configure your browser or HTTP client to use `127.0.0.1:8888` as its HTTP/HTTPS proxy, or use the listener address shown in Settings.
+5. For HTTPS and WSS, download Slurp's CA certificate from **CA certificate** in the header or **Settings → HTTPS CA certificate**, then install and trust it in the client or its operating system.
+6. Browse your target and inspect captured requests in **HTTP History**. Open its **WebSocket** tab for WS/WSS connections and frames.
+7. Enable request or response interception in **Intercept** when you need to hold traffic. Right-click a captured request to send it to Replay or copy it as cURL.
 
 Test an HTTPS capture on macOS/Linux:
 
@@ -213,6 +227,26 @@ When the MCP process runs as the same OS user as the backend, it automatically r
 For a different API port, use `args: ["mcp", "--api", "http://127.0.0.1:15174"]`. The address is Slurp's REST API; it is not a remote MCP endpoint. Restart the client's MCP connection after changing its binary path or credentials.
 
 Connected assistants can read captured credentials and bodies. `send_replay` sends real requests, and `clear_traffic` deletes history; use your client's tool approval controls accordingly.
+
+### Driving the Slurp browser
+
+The `browser_*` tools let an assistant use the Slurp browser (see **Open browser**) the way a tester would, while every request lands in HTTP History for the other tools:
+
+| Tool | What it does |
+|---|---|
+| `browser_open` | Open the Slurp browser, or a new tab, optionally on a URL |
+| `browser_navigate` | Load a URL in the active tab and wait for it |
+| `browser_read` | URL, title, visible text and interactive elements with CSS selectors (field values are never returned) |
+| `browser_click` | Click by CSS selector or visible text, with real mouse events |
+| `browser_type` | Type into a field by selector or label; optional clear and Enter |
+| `browser_screenshot` | JPEG of the active tab |
+| `browser_status`, `browser_close` | Tabs of the browser; close it |
+
+Safeguards:
+
+- **Scope:** navigation is refused for hosts outside **Scope & Filters** when a scope is set.
+- **Untrusted pages:** page text is returned as untrusted data, and the assistant is told not to follow instructions in it. A hostile page can still try (prompt injection), so keep tool approval on for `browser_click` and `browser_type`, which are marked destructive.
+- **Local control:** the browser exposes the DevTools protocol on a random loopback port for its own profile only. Other programs running as your user on this machine could use it while the browser is open.
 
 The setup guide is also available inside Slurp at **Documentation → MCP client setup**.
 

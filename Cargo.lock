@@ -2283,6 +2283,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "tempfile",
@@ -2294,6 +2295,7 @@ dependencies = [
  "tracing",
  "uuid",
  "webpki-roots 1.0.9",
+ "x509-parser",
  "zstd",
 ]
 

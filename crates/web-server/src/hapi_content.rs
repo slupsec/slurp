@@ -77,15 +77,6 @@ fn verdict(baseline_ms: u64, half_ms: u64, full_ms: u64) -> bool {
         && full_ms >= half_ms.saturating_mul(2)
 }
 
-fn header_text(headers: &Value, name: &str) -> Option<String> {
-    headers
-        .as_object()?
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .and_then(|(_, value)| value.as_str())
-        .map(str::to_string)
-}
-
 async fn send(request: &Value) -> (Value, u64) {
     sleep(Duration::from_millis(500)).await;
     let result = super::http_sender::send(Json(request.clone())).await.0;

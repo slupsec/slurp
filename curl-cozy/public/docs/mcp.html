@@ -137,6 +137,9 @@ args = ["mcp"]</code></pre>
   </section>
 
   <section id="troubleshooting">
+    <h2>Driving the Slurp browser</h2>
+    <p>The <code>browser_*</code> tools let the assistant use the Slurp browser (the <b>Open browser</b> button) like a tester: <code>browser_open</code>, <code>browser_navigate</code>, <code>browser_read</code> (URL, title, visible text and interactive elements with CSS selectors; field values are never returned), <code>browser_click</code> (by selector or visible text, with real mouse events), <code>browser_type</code> (by selector or label, optional clear and Enter), <code>browser_screenshot</code>, <code>browser_status</code> and <code>browser_close</code>. Every request the browser makes is captured in HTTP History, so the assistant can follow up with <code>search_history</code>, <code>scan_passive</code> or Replay.</p>
+    <p>Navigation is refused for hosts outside <b>Scope &amp; Filters</b> when a scope is set. Page content is returned as untrusted data and the assistant is told not to follow instructions in it, but a hostile page can still try: keep tool approval on for <code>browser_click</code> and <code>browser_type</code>. While the browser is open it exposes the DevTools protocol on a random loopback port for its own profile, which other programs running as your user could reach.</p>
     <h2>Troubleshooting</h2>
     <div class="table"><table>
       <thead><tr><th>Symptom</th><th>What to check</th></tr></thead>

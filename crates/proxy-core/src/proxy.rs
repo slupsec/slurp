@@ -619,6 +619,35 @@ async fn proxy_request(
     Ok(build_client_response(response))
 }
 
+/// Requests Chrome and other Chromium browsers make on their own (New Tab page, omnibox
+/// suggestions, model downloads, account checks, Safe Browsing, clock sync). Pages never send
+/// these, so they are forwarded but kept out of the history.
+pub(crate) fn browser_background(host: &str, path: &str, headers: &[(String, String)]) -> bool {
+    let host = host.to_ascii_lowercase();
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let from_browser_page = ["origin", "referer"].iter().any(|name| {
+        header_value(headers, name).is_some_and(|v| v.starts_with("chrome://") || v.starts_with("chrome-untrusted://") || v.starts_with("chrome-search://"))
+    });
+    from_browser_page
+        || matches!(
+            host.as_str(),
+            "optimizationguide-pa.googleapis.com"
+                | "ogads-pa.clients6.google.com"
+                | "content-autofill.googleapis.com"
+                | "update.googleapis.com"
+                | "safebrowsing.googleapis.com"
+                | "safebrowsingohttpgateway.googleapis.com"
+                | "clientservices.googleapis.com"
+                | "edge.microsoft.com"
+        )
+        || (host == "clients2.google.com" && (route.starts_with("/time/") || route.starts_with("/service/update2")))
+        || (host == "www.gstatic.com" && route.starts_with("/ohttp_gateway/"))
+        || (host == "accounts.google.com" && query.split('&').any(|p| p == "source=ChromiumBrowser"))
+        || (host == "www.google.com"
+            && (matches!(route, "/async/newtab_ogb" | "/async/ddljson" | "/async/folae" | "/async/newtab_promos")
+                || (route == "/complete/search" && query.split('&').any(|p| p.starts_with("client=chrome-")))))
+}
+
 /// Store one request/response pair (or a failed request) in history.
 fn record(
     shared: &Shared,
@@ -648,7 +677,9 @@ fn record(
     }
     entry.error = error;
     entry.duration_ms = start.elapsed().as_millis() as u64;
-    let _ = shared.storage.insert(&entry);
+    if !browser_background(&target.host, &request.path, &request.headers) {
+        let _ = shared.storage.insert(&entry);
+    }
     entry
 }
 
@@ -1184,6 +1215,39 @@ mod socks_tests {
 
 #[cfg(test)]
 mod reverse_tests {
+    #[test]
+    fn chrome_background_requests_are_recognized_but_pages_are_not() {
+        use super::browser_background;
+        let none: Vec<(String, String)> = vec![];
+        let ntp = vec![("Origin".to_string(), "chrome-untrusted://new-tab-page".to_string())];
+        let page = vec![("Origin".to_string(), "https://www.google.com".to_string())];
+        for (host, path) in [
+            ("optimizationguide-pa.googleapis.com", "/v1:GetModels?key=x"),
+            ("www.google.com", "/async/newtab_ogb?hl=en-US&async=fixed:0"),
+            ("www.google.com", "/async/ddljson?async=ntp:2,anim:1"),
+            ("www.google.com", "/async/folae?async=_fmt:pb&udm=50"),
+            ("www.google.com", "/complete/search?client=chrome-omni&q="),
+            ("www.google.com", "/complete/search?ats=4&client=chrome-ntp-action&q="),
+            ("accounts.google.com", "/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard"),
+            ("clients2.google.com", "/time/1/current?cup2key=x"),
+            ("www.gstatic.com", "/ohttp_gateway/hpke_public_keys/v1/sbc_prod?key=x"),
+        ] {
+            assert!(browser_background(host, path, &none), "{host}{path}");
+        }
+        assert!(browser_background("play.google.com", "/log?format=json", &ntp));
+        for (host, path, headers) in [
+            ("www.google.com", "/search?q=slurp", &none),
+            ("www.google.com", "/complete/search?client=gws-wiz&q=sl", &page),
+            ("accounts.google.com", "/ListAccounts?gpsia=1&source=other", &none),
+            ("accounts.google.com", "/o/oauth2/v2/auth?client_id=x", &page),
+            ("play.google.com", "/log?format=json", &page),
+            ("www.gstatic.com", "/images/logo.png", &none),
+            ("api.example.com", "/users/1", &none),
+        ] {
+            assert!(!browser_background(host, path, headers), "{host}{path}");
+        }
+    }
+
     use super::*;
     use crate::reverse::{NewRule, ReverseError, ReverseProxies};
     use tokio::io::{AsyncReadExt,AsyncWriteExt};

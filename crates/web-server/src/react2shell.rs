@@ -64,7 +64,10 @@ impl std::fmt::Display for Version {
 struct Advisory {
     cve: String,
     note: String,
+    // The React table is used by the lockfile parity tests; the audit itself reads Next.js versions.
+    #[cfg_attr(not(test), allow(dead_code))]
     react_major: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     react_patched: BTreeMap<(u64, u64), u64>,
     next_not_affected_below: u64,
     next_canary: BTreeMap<(u64, u64), u64>,
@@ -154,6 +157,7 @@ pub(super) fn assess_next(version: &Version) -> Verdict {
     assess(version, &data.next_patched)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn assess_react(version: &Version) -> Verdict {
     let data = advisory();
     if version.major != data.react_major {

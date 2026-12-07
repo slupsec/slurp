@@ -58,7 +58,7 @@ struct Observation {
     prototype_polluted: bool,
     dialogs: Vec<String>,
 }
-fn executable() -> Option<PathBuf> {
+pub(crate) fn executable() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SLURP_BROWSER_PATH") {
         let path = PathBuf::from(path);
         return path.is_file().then_some(path);
@@ -66,10 +66,14 @@ fn executable() -> Option<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
         PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+        PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        PathBuf::from("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
         PathBuf::from("/usr/bin/chromium"),
         PathBuf::from("/usr/bin/chromium-browser"),
         PathBuf::from("/usr/bin/google-chrome"),
         PathBuf::from("/usr/bin/google-chrome-stable"),
+        PathBuf::from("/usr/bin/microsoft-edge"),
+        PathBuf::from("/usr/bin/brave-browser"),
     ];
     for key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
         if let Some(root) = std::env::var_os(key) {

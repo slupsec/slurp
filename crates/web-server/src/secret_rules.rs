@@ -3,6 +3,7 @@
 //!
 //! `keys` empty: standalone token format, pre-filtered by `keywords`.
 //! `keys` set: matches only when the (normalised) variable name contains one of them.
+#[allow(dead_code)] // `id` names the gitleaks rule each pattern came from.
 pub struct SecretRule {
     pub id: &'static str,
     pub kind: &'static str,

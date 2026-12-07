@@ -5,6 +5,10 @@ pub mod certificate;
 pub mod intruder;
 pub mod scan;
 mod scan_browser;
+mod browser_launch;
+pub mod browser_control;
+pub mod ai_settings;
+pub mod ai_chats;
 mod scan_protocol;
 mod scan_dependencies;
 mod oast;
@@ -85,6 +89,14 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         .route("/api/scan/oast/probes/:id", get(oast::poll))
         .route("/api/scan/automatic", get(auto_audit::status).put(auto_audit::settings))
         .route("/api/ca.crt", get(certificate::download))
+        .route("/api/browser", get(browser_control::status))
+        .route("/api/browser/open", post(browser_control::open))
+        .route("/api/browser/navigate", post(browser_control::navigate))
+        .route("/api/browser/page", get(browser_control::read))
+        .route("/api/browser/click", post(browser_control::click))
+        .route("/api/browser/type", post(browser_control::type_text))
+        .route("/api/browser/screenshot", get(browser_control::screenshot))
+        .route("/api/browser/close", post(browser_control::close))
         .route("/api/websockets", get(websocket::connections))
         .route("/api/websockets/:id/frames", get(websocket::frames))
         .route("/api/replay/websocket", get(websocket_replay::handler))
@@ -122,6 +134,13 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
             axum::routing::patch(api::rename_workspace).delete(api::delete_workspace),
         )
         .route("/api/workspaces/:id/activate", post(api::activate_workspace))
+        .route("/api/ai/chat", post(ai_settings::chat_endpoint))
+        .route("/api/ai/chats", get(ai_chats::list))
+        .route("/api/ai/chats/:id", get(ai_chats::get).put(ai_chats::put).delete(ai_chats::delete))
+        .route("/api/settings/ai", get(ai_settings::get))
+        .route("/api/settings/ai/:provider", put(ai_settings::update))
+        .route("/api/settings/ai/:provider/models", post(ai_settings::models))
+        .route("/api/settings/ai/:provider/test", post(ai_settings::test))
         .route("/api/settings/upstream-trust", get(trust_settings::get).put(trust_settings::set_system))
         .route("/api/settings/upstream-trust/cas", post(trust_settings::add))
         .route("/api/settings/upstream-trust/cas/:name", axum::routing::delete(trust_settings::remove))
@@ -167,6 +186,9 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         .layer(Extension(certificate))
         .layer(Extension(audit))
         .layer(Extension(oast))
+        .layer(Extension(browser_control::BrowserControl::default()))
+        .layer(Extension(ai_settings::AiStore::load_default()))
+        .layer(Extension(ai_chats::ChatStore::load_default()))
         .with_state(storage);
 
     info!("🌐 Web server listening on http://{}", listener.local_addr()?);

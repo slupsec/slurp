@@ -148,6 +148,9 @@ async fn main() -> Result<()> {
 
     #[cfg(feature = "embedded-ui")]
     if !no_open { open_browser(&ui_url); }
+    // Development builds serve no UI to open; the flag is still accepted.
+    #[cfg(not(feature = "embedded-ui"))]
+    let _ = no_open;
     tokio::select! {
         result = proxy.run_managed(listener) => result?,
         result = web_task => result??,
