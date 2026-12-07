@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from '@/lib/utils';
 import { clearTraffic, type Workspace } from '@/lib/api';
 import { TEMP_WORKSPACE } from '@/lib/session';
-import { ALL_WORKSPACES, useInspector } from '@/components/inspector';
+import { ALL_WORKSPACES, BurpImportButton, useInspector } from '@/components/inspector';
 
 const MAX_NAME = 60;
 const DEFAULT_ID = 'default';
@@ -307,7 +307,7 @@ export function WorkspacesView() {
       ) : (
         <>
           <form
-            className="flex shrink-0 items-center gap-2 px-6 pb-4"
+            className="flex shrink-0 flex-wrap items-center gap-2 px-6 pb-4"
             onSubmit={(e) => {
               e.preventDefault();
               void create();
@@ -326,7 +326,8 @@ export function WorkspacesView() {
               Create workspace
             </Button>
             <ImportWorkspaceButton />
-            <div className="relative ml-auto min-w-0 max-w-64 flex-1">
+            <BurpImportButton />
+            <div className="relative ml-auto min-w-48 max-w-64 flex-1">
               <Search className="absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
               <input
                 aria-label="Search workspaces"

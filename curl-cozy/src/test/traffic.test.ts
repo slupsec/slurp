@@ -1,9 +1,11 @@
 import { describe,it,expect } from 'vitest';
-import { parseCurl,importTraffic,pretty } from '@/lib/traffic';
+import { parseCurl,importTraffic,pretty,mapApiEntry } from '@/lib/traffic';
+import type { ApiTrafficEntry } from '@/lib/api';
 describe('Traffic imports',()=>{
  it('parses a JSON cURL request without executing shell commands',()=>{const r=parseCurl(`curl https://httpbin.org/post -X POST -H 'Content-Type: application/json' -d '{"name":"Alex"}'`);expect(r.method).toBe('POST');expect(r.headers['Content-Type']).toBe('application/json');expect(JSON.parse(r.body).name).toBe('Alex');});
  it('rejects file references and unsupported options',()=>{expect(()=>parseCurl('curl https://example.com -d @secret')).toThrow();expect(()=>parseCurl('curl https://example.com --output file')).toThrow();});
  it('imports exported JSON',()=>{const entry={id:1,method:'GET',url:'https://example.com/',headers:{},body:'',status:200,statusText:'OK',duration:10,size:2,timestamp:'2026-10-16T00:00:00Z',responseHeaders:{},responseBody:'{}'};const rows=importTraffic(JSON.stringify([entry]));expect(rows).toHaveLength(1);expect(rows[0]?.responseBody).toBe(entry.responseBody);});
  it('imports a HAR response',()=>{const rows=importTraffic(JSON.stringify({log:{entries:[{request:{method:'GET',url:'https://example.com/',headers:[]},response:{status:200,statusText:'OK',headers:[],content:{size:2,text:'{}'}},time:50}]}}));expect(rows[0]?.status).toBe(200);expect(rows[0]?.duration).toBe(50);});
+ it('keeps each captured Set-Cookie field separate for cookie checks',()=>{const t=mapApiEntry({id:'a',method:'GET',url:'https://example.com/',host:'example.com',path:'/',scheme:'https',request_headers:'{}',response_headers:JSON.stringify({'set-cookie':['a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT','b=2; HttpOnly']}),status_code:200,duration_ms:1,response_size:0,timestamp:'2026-10-16T00:00:00Z'} as unknown as ApiTrafficEntry);expect(t.setCookies).toEqual(['a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT','b=2; HttpOnly']);expect(mapApiEntry({response_headers:'{}',request_headers:'{}'} as unknown as ApiTrafficEntry).setCookies).toEqual([]);});
  it('formats JSON',()=>expect(pretty('{"a":1}')).toContain('\n'));
 });

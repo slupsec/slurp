@@ -45,9 +45,10 @@ vi.mock("@/components/ui/resizable", () => {
   return { HistoryPanelGroup: Box, ResizablePanelGroup: Box, ResizablePanel: Box, ResizableHandle: () => null };
 });
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
-vi.mock("@tanstack/react-router", () => ({ Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a> }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-router", () => ({ Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>, useNavigate: () => navigate }));
 
-import { InspectorProvider, ReplayView, ScopeView, useInspector } from "@/components/inspector";
+import { BurpImportButton, InspectorProvider, ReplayView, ScopeView, useInspector } from "@/components/inspector";
 
 const SAVE_DELAY = 700; // the provider's debounce
 const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
@@ -552,7 +553,8 @@ describe('Bruno request import into Replay',()=>{
 });
 
 
-describe('Burp export import into Replay',()=>{
+describe('Burp export import from Workspaces into Replay',()=>{
+ const renderReplay=()=>render(<InspectorProvider><SwitchTo id="w2"/><BurpImportButton/><ReplayView/></InspectorProvider>);
  const encode=(value:string)=>{let binary='';for(const byte of new TextEncoder().encode(value))binary+=String.fromCharCode(byte);return btoa(binary);};
  const burp=(request:string,comment:string)=>`<?xml version="1.0"?>
 <!DOCTYPE items [<!ELEMENT items (item*)>]>
@@ -582,7 +584,13 @@ describe('Burp export import into Replay',()=>{
   expect(await screen.findByRole('button',{name:'Login request'})).toBeTruthy();
   expect(urlField()).toHaveValue('https://example.com/login');
   expect(send).not.toHaveBeenCalled();
+  expect(navigate).toHaveBeenCalledWith({to:'/replay'});
   await waitFor(()=>expect(api.saveReplayTabs).toHaveBeenCalledWith('w1',expect.objectContaining({variables:{token:'keep'},tabs:expect.arrayContaining([expect.objectContaining({name:'Login request',customName:true,request:expect.objectContaining({method:'POST',body:'{"name":"alice"}'})})])}),expect.anything()));
+ });
+ it('is no longer offered in the Replay toolbar',async()=>{
+  render(<InspectorProvider><SwitchTo id="w2"/><ReplayView/></InspectorProvider>);await screen.findByRole('button',{name:'Saved tab'});
+  expect(screen.queryByRole('button',{name:'Import Burp'})).toBeNull();
+  expect(screen.getByRole('button',{name:'Import Postman'})).toBeTruthy();
  });
  it('explains a binary .burp project instead of importing it',async()=>{
   renderReplay();await screen.findByRole('button',{name:'Saved tab'});

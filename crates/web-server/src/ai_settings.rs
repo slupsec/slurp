@@ -504,6 +504,8 @@ To set up several test accounts, call create_profile once per account with a req
 Slurp copies its credentials without showing them to you. If the user gives a username and password instead, \
 call propose_login once per account with the login request (copy the format of a captured login request when there is one); \
 the user sends it and Slurp saves the profile from the response. If the user pastes a token or cookie, pass it to create_profile with the origin. \
+To prepare a request for manual testing, call create_replay_tab (copy a captured request with from_history_id and change only what is needed) \
+or edit_replay_tab to change an existing tab; these never send anything, so tell the user to review the tab and click Send. \
 Assume the user tests systems they own or are authorized to test.";
 
 #[derive(Deserialize)]

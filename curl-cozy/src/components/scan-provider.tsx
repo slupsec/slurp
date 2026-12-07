@@ -64,6 +64,7 @@ export function ScanProvider({ children }: { children: ReactNode }) {
         responseBody?: string;
         size?: number;
         duration?: number;
+        setCookies?: string[];
       };
       if (
         captured.status &&
@@ -80,6 +81,7 @@ export function ScanProvider({ children }: { children: ReactNode }) {
           },
           ...(captured.size !== undefined && { size: captured.size }),
           ...(captured.duration !== undefined && { duration: captured.duration }),
+          ...(Array.isArray(captured.setCookies) && { setCookies: [...captured.setCookies] }),
         };
       } else plan.mode = "active";
 

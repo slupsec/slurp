@@ -64,6 +64,16 @@ describe("Replay raw request editor", () => {
     expect(raw.value).toMatch(/^GET \/get HTTP\/1\.1\nHost: httpbin\.org/);
   });
 
+  it("opens on Raw and follows changes made outside the text", () => {
+    const raw = screen.getByLabelText("Raw request") as HTMLTextAreaElement;
+    expect(screen.getAllByRole("button", { name: /^(Raw|Body|Headers|Query Params|Scripts)/ }).map((b) => b.textContent?.replace(/\d+$/, ""))).toEqual(["Raw", "Body", "Headers", "Query Params", "Scripts"]);
+    fireEvent.change(screen.getAllByRole("combobox").find((c) => (c as HTMLSelectElement).value === "GET")!, { target: { value: "POST" } });
+    fireEvent.change(screen.getByLabelText("Request URL"), { target: { value: "https://httpbin.org/post?id=2" } });
+    expect(raw.value).toMatch(/^POST \/post\?id=2 HTTP\/1\.1\nHost: httpbin\.org/);
+    fireEvent.change(raw, { target: { value: "PUT /put HTTP/1.1\nHost: httpbin.org\nX-A: 1\n\n" } });
+    expect(raw.value).toBe("PUT /put HTTP/1.1\nHost: httpbin.org\nX-A: 1\n\n");
+  });
+
   it("sends the edited request", async () => {
     const raw = openRaw();
     fireEvent.change(raw, {

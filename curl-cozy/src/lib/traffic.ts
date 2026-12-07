@@ -2,7 +2,7 @@ import { parse } from 'shell-quote';
 import type { ApiTrafficEntry } from './api';
 
 export type HttpRequest = { method: string; url: string; headers: Record<string, string>; body: string };
-export type Traffic = HttpRequest & { id: number; bookmarked?: boolean; notes?: string; apiId?: string; bodyLoaded?: boolean; workspaceId?: string; source?: string; status: number; statusText: string; duration: number; size: number; timestamp: string; responseHeaders: Record<string, string>; responseBody: string };
+export type Traffic = HttpRequest & { id: number; bookmarked?: boolean; notes?: string; apiId?: string; bodyLoaded?: boolean; workspaceId?: string; source?: string; status: number; statusText: string; duration: number; size: number; timestamp: string; responseHeaders: Record<string, string>; responseBody: string; setCookies?: string[] };
 
 // ── Map Rust API response to frontend Traffic type ──────────────
 
@@ -21,6 +21,17 @@ function parseHeaders(raw: string): Record<string, string> {
     return flat;
   } catch {
     return {};
+  }
+}
+
+/** Keep each Set-Cookie field separate: Expires contains commas, so the joined header cannot be split. */
+function parseSetCookies(raw: string): string[] {
+  try {
+    const value = (JSON.parse(raw || '{}') as Record<string, unknown>)['set-cookie'];
+    const list = Array.isArray(value) ? value : value === undefined ? [] : [value];
+    return list.filter((v): v is string => typeof v === 'string');
+  } catch {
+    return [];
   }
 }
 
@@ -68,6 +79,7 @@ export function mapApiEntry(entry: ApiTrafficEntry): Traffic {
     timestamp: entry.timestamp,
     responseHeaders: resHeaders,
     responseBody,
+    setCookies: parseSetCookies(entry.response_headers),
   };
 }
 
@@ -78,7 +90,7 @@ export function mapApiEntries(entries: ApiTrafficEntry[]): Traffic[] {
 export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE'];
 export const pretty = (body: string) => { try { return JSON.stringify(JSON.parse(body), null, 2); } catch { return body.replace(/></g, '>\n<'); } };
 export const sizeLabel = (size: number) => size >= 1024 ? `${(size / 1024).toFixed(1)} KB` : `${size} B`;
-export const requestText = (r: HttpRequest) => { if(r.url.includes('{{'))return `${r.method} ${r.url} HTTP/1.1\n${Object.entries(r.headers).map(([k,v])=>`${k}: ${v}`).join('\n')}\n\n${r.body}`; const u = new URL(r.url); return `${r.method} ${u.pathname}${u.search} HTTP/1.1\nHost: ${u.host}\n${Object.entries(r.headers).map(([k,v]) => `${k}: ${v}`).join('\n')}\n\n${r.body}`; };
+export const requestText = (r: HttpRequest) => { if(r.url.includes('{{'))return `${r.method} ${r.url} HTTP/1.1\n${Object.entries(r.headers).map(([k,v])=>`${k}: ${v}`).join('\n')}\n\n${r.body}`; const u = new URL(r.url); const host = Object.keys(r.headers).some(k => k.toLowerCase() === 'host') ? '' : `Host: ${u.host}\n`; return `${r.method} ${u.pathname}${u.search} HTTP/1.1\n${host}${Object.entries(r.headers).map(([k,v]) => `${k}: ${v}`).join('\n')}\n\n${r.body}`; };
 /**
  * Parse an editable raw HTTP request ("GET /path HTTP/1.1", headers, blank line, body) back into a request.
  * The Host header (or an absolute-URL request line) decides the target host; the scheme and, when no

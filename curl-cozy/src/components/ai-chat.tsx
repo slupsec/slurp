@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ChatMarkdown } from "@/components/chat-markdown";
 import {
   ArrowLeft,
   Bot,
-  Copy,
   History,
   KeyRound,
   Loader2,
@@ -25,8 +25,9 @@ import { sendHttpRequest } from "@/lib/replay.functions";
 import type { Traffic } from "@/lib/traffic";
 
 /** A card shown under a tool call: a scan to configure or a login to send. */
-type ChatCard = ScanProposal | ({ kind: "login" } & LoginProposal);
+type ChatCard = ScanProposal | ({ kind: "login" } & LoginProposal) | ({ kind: "replay" } & ReplayDraft);
 const isLogin = (card: ChatCard): card is { kind: "login" } & LoginProposal => "kind" in card && card.kind === "login";
+const isReplay = (card: ChatCard): card is { kind: "replay" } & ReplayDraft => "kind" in card && card.kind === "replay";
 import {
   AI_TOOLS,
   findHistory,
@@ -36,6 +37,7 @@ import {
   saveProfile,
   tokenFromBody,
   type LoginProposal,
+  type ReplayDraft,
   type ScanProposal,
   type ToolContext,
 } from "@/lib/ai-tools";
@@ -74,6 +76,8 @@ const TOOL_LABELS: Record<string, (args: Record<string, unknown>) => string> = {
   list_profiles: () => "Listed Profiles",
   create_profile: (a) => `Saved profile ${String(a["name"] ?? "")}`,
   propose_login: (a) => `Drafted a login for ${String(a["profile"] ?? "")}`,
+  create_replay_tab: (a) => `Opened a Replay tab${a["name"] ? `: ${String(a["name"])}` : ""}`,
+  edit_replay_tab: (a) => `Edited Replay tab ${String(a["tab_id"] ?? "")}`,
 };
 type Active = { name: string; model: string } | null;
 
@@ -103,38 +107,7 @@ async function activeProvider(): Promise<Active> {
 
 /** Text with fenced code blocks shown as copyable code. Rendered as text, never as HTML. */
 function MessageBody({ text }: { text: string }) {
-  const parts = text.split(/```([^\n`]*)\n([\s\S]*?)```/g);
-  const nodes = [];
-  for (let i = 0; i < parts.length; i += 3) {
-    const prose = parts[i];
-    if (prose?.trim())
-      nodes.push(
-        <p key={`t${i}`} className="whitespace-pre-wrap break-words">
-          {prose.trim()}
-        </p>,
-      );
-    const code = parts[i + 2];
-    if (code !== undefined) {
-      const language = parts[i + 1]?.trim();
-      nodes.push(
-        <div key={`c${i}`} className="group relative rounded border border-border bg-background">
-          <div className="flex items-center justify-between border-b border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">
-            <span>{language || "code"}</span>
-            <button
-              type="button"
-              aria-label="Copy code"
-              className="rounded p-0.5 hover:text-foreground"
-              onClick={() => void navigator.clipboard?.writeText(code)}
-            >
-              <Copy className="size-3" />
-            </button>
-          </div>
-          <pre className="overflow-x-auto p-2 font-mono text-[11px] leading-5">{code}</pre>
-        </div>,
-      );
-    }
-  }
-  return <div className="space-y-2">{nodes}</div>;
+  return <ChatMarkdown text={text} />;
 }
 
 type ChatSummary = {
@@ -342,6 +315,32 @@ function LoginCard({ login, context }: { login: LoginProposal; context: ToolCont
   );
 }
 
+function ReplayCard({ draft, context }: { draft: ReplayDraft; context: ToolContext }) {
+  const navigate = useNavigate();
+  const open = () => {
+    if (!findReplay(context, draft.tabId)) {
+      toast.error("That Replay tab was closed");
+      return;
+    }
+    context.focusReplayTab?.(draft.tabId);
+    void navigate({ to: "/replay" });
+  };
+  return (
+    <div role="group" aria-label="Replay draft" className="space-y-2 rounded-md border border-border bg-background/60 p-3 text-xs">
+      <div className="flex items-center gap-2 font-medium">
+        <Send className="size-4 text-primary" />
+        {draft.action === "created" ? "Replay tab opened" : "Replay tab edited"}: {draft.name}
+      </div>
+      <p className="break-all font-mono text-[11px]">{draft.label}</p>
+      {draft.changes.length > 0 && <p className="text-muted-foreground">Changed: {draft.changes.join(", ")}</p>}
+      <p className="text-muted-foreground">Not sent. Review it in Replay and click Send when it looks right.</p>
+      <Button size="sm" variant="outline" onClick={open}>
+        Open in Replay
+      </Button>
+    </div>
+  );
+}
+
 function ProposalCard({ proposal, context }: { proposal: ScanProposal; context: ToolContext }) {
   const scan = useOptionalScan();
   const navigate = useNavigate();
@@ -409,7 +408,7 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
   });
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const { traffic, sessions, setSessions, ensureTrafficDetails } = useInspector();
+  const { traffic, sessions, setSessions, setActive: setActiveReplay, ensureTrafficDetails } = useInspector();
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const reservedTab = useRef(0);
@@ -423,6 +422,13 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
       setSessions((previous) => [...previous, { id, name, customName: true, request }]);
       return id;
     },
+    editReplayTab: (tabId, change) =>
+      setSessions((previous) =>
+        previous.map((tab) =>
+          tab.id === tabId ? { ...tab, request: change.request, ...(change.name && { name: change.name, customName: true }) } : tab,
+        ),
+      ),
+    focusReplayTab: (tabId) => setActiveReplay(tabId),
     updateReplayResponse: (tabId, response) =>
       setSessions((previous) => previous.map((tab) => (tab.id === tabId ? { ...tab, response, error: undefined, loading: false } : tab))),
     profiles: profiles?.ready ? { document: profiles.document, update: profiles.update } : null,
@@ -493,7 +499,9 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
           try {
             const outcome = await runTool(call.name, call.arguments ?? {}, contextRef.current);
             result = outcome.result;
-            const card: ChatCard | undefined = outcome.proposal ?? (outcome.login ? { kind: "login", ...outcome.login } : undefined);
+            const card: ChatCard | undefined =
+              outcome.proposal ??
+              (outcome.login ? { kind: "login", ...outcome.login } : outcome.replay ? { kind: "replay", ...outcome.replay } : undefined);
             if (card) {
               found = { ...found, [call.id]: card };
               setProposals(found);
@@ -687,7 +695,13 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
             if (message.role === "tool") {
               const proposal = message.tool_call_id ? proposals[message.tool_call_id] : undefined;
               return proposal ? (
-                isLogin(proposal) ? <LoginCard key={index} login={proposal} context={context} /> : <ProposalCard key={index} proposal={proposal} context={context} />
+                isLogin(proposal) ? (
+                  <LoginCard key={index} login={proposal} context={context} />
+                ) : isReplay(proposal) ? (
+                  <ReplayCard key={index} draft={proposal} context={context} />
+                ) : (
+                  <ProposalCard key={index} proposal={proposal} context={context} />
+                )
               ) : null;
             }
             return (

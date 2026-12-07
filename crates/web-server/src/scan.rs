@@ -68,6 +68,11 @@ fn check_id(value: &Value) -> bool {
                 | "cookie-audit" | "disclosure-audit" | "policy-audit"
                 | "php2shell" | "http2shell" | "react2shell" | "react2shell-version"
                 | "passive-audit" | "sql-injection" | "ssti" | "path-traversal" | "open-redirect"
+                | "sql-bypass" | "xss-bypass" | "nosql-bypass" | "command-bypass" | "argument-injection" | "ssti-rce"
+                | "mxss" | "prototype-xss" | "prototype-pollution" | "angular-pi-xss" | "mercury-markdown-xss" | "quasar-meta-xss"
+                | "serialize-js-xss" | "svg-entity-xss" | "twig-concat-xss" | "postmessage-audit"
+                | "cache-deception" | "cache-poisoning" | "path-confusion" | "file-upload" | "jwt-query"
+                | "graphql-endpoint" | "graphql-field-suggestion" | "openapi-exposure"
         )
     )
 }
@@ -408,6 +413,17 @@ mod tests {
     use super::*;
     fn run() -> Value {
         json!({"version":1,"id":"scan-1","startedAt":"2026-10-16T00:00:00Z","finishedAt":"2026-10-16T00:00:01Z","status":"completed","sent":0,"plan":{"mode":"passive","request":{"method":"GET","url":"https://example.com/items","headers":{},"body":""}},"baselineIds":["e1"],"evidence":[{"id":"e1","label":"Observed response","timestamp":"2026-10-16T00:00:00Z","request":{"method":"GET","url":"https://example.com/items","headers":{},"body":""},"truncated":false,"size":2,"duration":1,"setCookies":[],"response":{"status":200,"responseHeaders":{},"responseBody":"ok"}}],"findings":[{"id":"f1","fingerprint":"cookie-flags:sid:secure","checkId":"cookie-flags","title":"Cookie lacks Secure","severity":"low","confidence":"high","status":"verified","summary":"Missing attribute observed","evidenceIds":["e1"],"excerpts":["sid=<redacted>"],"remediation":"Set Secure","verification":{"method":"response inspection","outcome":"confirmed","reason":"Observed directly"}}],"checks":[{"checkId":"cookie-flags","status":"findings","message":"Observed missing flag","findingIds":["f1"]}]})
+    }
+    #[test]
+    fn accepts_every_check_id_the_ui_can_emit() {
+        // A run with one unknown check id is rejected whole, so keep this list in sync with the UI.
+        let types = include_str!("../../../curl-cozy/src/lib/scan/types.ts");
+        let start = types.find("export type CheckId").expect("CheckId union");
+        let union = &types[start..start + types[start..].find(';').unwrap()];
+        let ids: Vec<&str> = union.split('"').skip(1).step_by(2).collect();
+        assert!(ids.len() > 50, "parsed {} ids", ids.len());
+        let missing: Vec<_> = ids.iter().filter(|id| !check_id(&json!(id))).collect();
+        assert!(missing.is_empty(), "backend rejects UI check ids: {missing:?}");
     }
     #[test]
     fn passive_scan_can_save_one_authorized_response_fetch() {

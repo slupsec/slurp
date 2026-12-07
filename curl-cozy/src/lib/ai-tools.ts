@@ -3,7 +3,7 @@ import type { Finding, ScanRun } from "@/lib/scan/types";
 import { fetchScanFindings } from "@/lib/scan-api";
 import { newProfile, validateProfiles, type AuthProfile, type ProfileCookie, type ProfilesDocument } from "@/lib/auth-profiles";
 
-/** What the AI may call. Every tool only reads, except propose_scan, which only asks the user. */
+/** What the AI may call. Tools read data, save profiles, or draft Replay tabs and scans; nothing sends a request without the user. */
 export type AiTool = { name: string; description: string; parameters: Record<string, unknown> };
 
 export const AI_TOOLS: AiTool[] = [
@@ -106,6 +106,44 @@ export const AI_TOOLS: AiTool[] = [
     },
   },
   {
+    name: "create_replay_tab",
+    description:
+      "Open a new Replay tab. Start from a captured request (from_history_id or from_replay_tab_id) and change only what you need, or draft a new request with method and url. " +
+      "Nothing is sent: the user reviews the tab and clicks Send. Headers shown to you as <hidden, N characters> keep their real value; do not retype them.",
+    parameters: {
+      type: "object",
+      properties: {
+        from_history_id: { type: "string", description: "Copy this HTTP History request (id from search_history)" },
+        from_replay_tab_id: { type: "integer", description: "Copy this Replay tab" },
+        name: { type: "string", description: "Short tab name, e.g. \"IDOR: order 1002\"" },
+        method: { type: "string", description: "HTTP method, e.g. GET" },
+        url: { type: "string", description: "Full http:// or https:// URL" },
+        headers: { type: "object", description: "Headers to add or replace, e.g. {\"Content-Type\": \"application/json\"}" },
+        remove_headers: { type: "array", items: { type: "string" }, description: "Header names to remove" },
+        body: { type: "string", description: "New request body (replaces the copied body)" },
+      },
+    },
+  },
+  {
+    name: "edit_replay_tab",
+    description:
+      "Change the request in an existing Replay tab: method, URL, headers, body or tab name. Only the fields you give change. Nothing is sent: the user clicks Send. " +
+      "Headers shown to you as <hidden, N characters> keep their real value; do not retype them.",
+    parameters: {
+      type: "object",
+      properties: {
+        tab_id: { type: "integer", description: "The tab id from list_replay_tabs" },
+        name: { type: "string", description: "New tab name" },
+        method: { type: "string" },
+        url: { type: "string", description: "Full http:// or https:// URL" },
+        headers: { type: "object", description: "Headers to add or replace" },
+        remove_headers: { type: "array", items: { type: "string" }, description: "Header names to remove" },
+        body: { type: "string", description: "New request body (replaces the whole body)" },
+      },
+      required: ["tab_id"],
+    },
+  },
+  {
     name: "propose_scan",
     description:
       "Propose a Slurp scan of one request. Nothing is sent: the user sees a card, reviews the scan plan and starts it. Passive checks only read the stored response; active checks send probe requests to the target.",
@@ -139,9 +177,16 @@ export type ProfilesAccess = {
 
 export type LoginProposal = { tabId: number; profile: string; label: string };
 
+/** A Replay tab the AI opened or changed; shown to the user as a card. Nothing was sent. */
+export type ReplayDraft = { tabId: number; action: "created" | "edited"; name: string; label: string; changes: string[] };
+
 export type ToolContext = {
   /** Opens a new Replay tab and returns its id. */
   addReplayTab?: (name: string, request: HttpRequest) => number;
+  /** Replaces the request (and optionally the name) of a Replay tab. */
+  editReplayTab?: (tabId: number, change: { name?: string; request: HttpRequest }) => void;
+  /** Makes a Replay tab the selected one. */
+  focusReplayTab?: (tabId: number) => void;
   /** Stores the response of a Replay tab that was sent from the chat. */
   updateReplayResponse?: (tabId: number, response: Traffic) => void;
   /** Authentication Profiles of the current workspace, when the provider is available. */
@@ -476,12 +521,153 @@ function createProfile(context: ToolContext, args: Record<string, unknown>) {
   return saveProfile(context, name, { headers, cookies, origin: url.origin, variables });
 }
 
+const HIDDEN_VALUE = /^<hidden, \d+ characters>$/;
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/;
+const MANAGED_HEADERS = /^(host|content-length|connection|transfer-encoding)$/i;
+
+type DraftResult = { request: HttpRequest; name?: string; changes: string[] } | { error: string };
+
+/**
+ * Applies the AI's changes to a request. Redacted placeholders never overwrite real values, and
+ * credentials are dropped when the request moves to another origin, so a prompt in captured
+ * traffic cannot redirect the user's tokens elsewhere.
+ */
+export function draftRequest(base: HttpRequest, args: Record<string, unknown>): DraftResult {
+  const changes: string[] = [];
+  let method = base.method;
+  if (args["method"] !== undefined) {
+    method = text(args["method"]).toUpperCase();
+    if (!/^[A-Z]{3,10}$/.test(method)) return { error: "Invalid HTTP method." };
+    if (method !== base.method) changes.push(`method ${method}`);
+  }
+  let url = base.url;
+  if (args["url"] !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(text(args["url"]));
+    } catch {
+      return { error: "Give a full http:// or https:// URL." };
+    }
+    if (!/^https?:$/.test(parsed.protocol)) return { error: "The URL must be http:// or https://." };
+    url = parsed.toString();
+    if (url !== base.url) changes.push("URL");
+  }
+  if (!url) return { error: "Give the request URL." };
+  const headers = { ...base.headers };
+  const key = (name: string) => Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+  const origin = (value: string) => {
+    try {
+      return new URL(value).origin;
+    } catch {
+      return "";
+    }
+  };
+  const kept: string[] = [];
+  if (base.url && origin(base.url) !== origin(url)) {
+    for (const name of Object.keys(headers))
+      if (SECRET_HEADERS.test(name)) {
+        delete headers[name];
+        kept.push(name);
+      }
+  }
+  const removals = Array.isArray(args["remove_headers"]) ? args["remove_headers"].filter((v): v is string => typeof v === "string") : [];
+  for (const name of removals.slice(0, 50)) {
+    const existing = key(name.trim());
+    if (existing) {
+      delete headers[existing];
+      changes.push(`removed ${existing}`);
+    }
+  }
+  const raw = args["headers"] && typeof args["headers"] === "object" && !Array.isArray(args["headers"]) ? (args["headers"] as Record<string, unknown>) : {};
+  for (const [name, value] of Object.entries(raw).slice(0, 100)) {
+    if (!HEADER_NAME.test(name) || MANAGED_HEADERS.test(name)) continue;
+    if (typeof value !== "string" && typeof value !== "number") continue;
+    const next = String(value).slice(0, 8000);
+    if (/[\r\n\0]/.test(next)) return { error: `Header ${name} contains a line break.` };
+    if (HIDDEN_VALUE.test(next.trim())) continue; // The AI only saw a placeholder; keep the real value.
+    const existing = key(name);
+    if (existing && headers[existing] === next) continue;
+    if (existing && existing !== name) delete headers[existing];
+    headers[name] = next;
+    changes.push(`${existing ? "set" : "added"} ${name}`);
+    const dropped = kept.findIndex((k) => k.toLowerCase() === name.toLowerCase());
+    if (dropped >= 0) kept.splice(dropped, 1);
+  }
+  if (kept.length) changes.push(`removed ${kept.join(", ")} because the request now goes to another site`);
+  let body = base.body ?? "";
+  if (args["body"] !== undefined) {
+    if (typeof args["body"] !== "string") return { error: "The body must be a string." };
+    if (args["body"].length > 100_000) return { error: "The body is longer than 100,000 characters." };
+    if (args["body"] !== body) changes.push("body");
+    body = args["body"];
+  }
+  const name = text(args["name"]).slice(0, 60);
+  return { request: { method, url, headers, body }, ...(name && { name }), changes };
+}
+
+function tabName(request: HttpRequest) {
+  try {
+    return new URL(request.url).pathname || request.url;
+  } catch {
+    return "AI request";
+  }
+}
+
+async function createReplayTab(context: ToolContext, args: Record<string, unknown>): Promise<{ result: unknown; replay?: ReplayDraft }> {
+  if (!context.addReplayTab) return { result: { error: "Replay is not available here." } };
+  let base: HttpRequest = { method: "GET", url: "", headers: {}, body: "" };
+  let source = "a new request";
+  const historyId = text(String(args["from_history_id"] ?? ""));
+  const replayId = args["from_replay_tab_id"];
+  if (historyId) {
+    const row = findHistory(context, historyId);
+    if (!row) return { result: { error: "No History request has this id. Use search_history first." } };
+    const full = await context.details(row);
+    // Replay derives Host from the URL; captured proxy hop headers would go stale when the URL changes.
+    const headers = Object.fromEntries(Object.entries(full.headers).filter(([key]) => !/^(host|proxy-connection|content-length)$/i.test(key)));
+    base = { method: full.method, url: full.url, headers, body: full.body ?? "" };
+    source = `History request ${historyId}`;
+  } else if (replayId !== undefined && replayId !== null && replayId !== "") {
+    const tab = findReplay(context, Number(replayId));
+    if (!tab) return { result: { error: "No Replay tab has this id. Use list_replay_tabs first." } };
+    base = { ...tab.request, headers: { ...tab.request.headers } };
+    source = `Replay tab ${tab.id}`;
+  } else if (args["url"] === undefined) return { result: { error: "Give from_history_id, from_replay_tab_id or a url." } };
+  const draft = draftRequest(base, args);
+  if ("error" in draft) return { result: { error: draft.error } };
+  const name = draft.name ?? tabName(draft.request);
+  const tabId = context.addReplayTab(name, draft.request);
+  context.focusReplayTab?.(tabId);
+  return {
+    result: { status: "created_not_sent", tab_id: tabId, name, from: source, changes: draft.changes, note: "The user reviews the tab and decides whether to send it." },
+    replay: { tabId, action: "created", name, label: `${draft.request.method} ${draft.request.url}`, changes: draft.changes },
+  };
+}
+
+function editReplayTab(context: ToolContext, args: Record<string, unknown>): { result: unknown; replay?: ReplayDraft } {
+  if (!context.editReplayTab) return { result: { error: "Replay is not available here." } };
+  const tab = findReplay(context, Number(args["tab_id"]));
+  if (!tab) return { result: { error: "No Replay tab has this id. Use list_replay_tabs first." } };
+  if ((tab as { loading?: boolean }).loading) return { result: { error: "This tab is sending a request; try again when it finishes." } };
+  const draft = draftRequest(tab.request, args);
+  if ("error" in draft) return { result: { error: draft.error } };
+  if (draft.name && draft.name !== tab.name) draft.changes.push("name");
+  if (!draft.changes.length) return { result: { status: "unchanged", tab_id: tab.id, note: "The request already matches." } };
+  context.editReplayTab(tab.id, { request: draft.request, ...(draft.name && { name: draft.name }) });
+  context.focusReplayTab?.(tab.id);
+  const name = draft.name ?? tab.name;
+  return {
+    result: { status: "edited_not_sent", tab_id: tab.id, changes: draft.changes, note: "The user reviews the tab and decides whether to send it." },
+    replay: { tabId: tab.id, action: "edited", name, label: `${draft.request.method} ${draft.request.url}`, changes: draft.changes },
+  };
+}
+
 /** Runs one tool. Returns the JSON for the model and, for propose_scan, the card to show. */
 export async function runTool(
   name: string,
   args: Record<string, unknown>,
   context: ToolContext,
-): Promise<{ result: unknown; proposal?: ScanProposal; login?: LoginProposal }> {
+): Promise<{ result: unknown; proposal?: ScanProposal; login?: LoginProposal; replay?: ReplayDraft }> {
   switch (name) {
     case "search_history": {
       const search = text(args["search"]).toLowerCase();
@@ -573,6 +759,10 @@ export async function runTool(
         login: { tabId, profile, label: `${method} ${url.toString()}` },
       };
     }
+    case "create_replay_tab":
+      return createReplayTab(context, args);
+    case "edit_replay_tab":
+      return editReplayTab(context, args);
     case "propose_scan": {
       const source = args["source"] === "replay" ? "replay" : "history";
       const id = text(String(args["id"] ?? ""));
