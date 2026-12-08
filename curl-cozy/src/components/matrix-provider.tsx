@@ -14,6 +14,8 @@ interface State {
   retrySave: () => void;
 }
 const Context = createContext<State | null>(null);
+/** The provider state, or null outside the provider (AI Chat tests render without it). */
+export const useOptionalMatrix = () => useContext(Context);
 export const useMatrix = () => {
   const state = useContext(Context);
   if (!state) throw Error("Matrix provider missing");

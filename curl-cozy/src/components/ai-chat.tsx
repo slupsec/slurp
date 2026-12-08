@@ -25,9 +25,17 @@ import { sendHttpRequest } from "@/lib/replay.functions";
 import type { Traffic } from "@/lib/traffic";
 
 /** A card shown under a tool call: a scan to configure or a login to send. */
-type ChatCard = ScanProposal | ({ kind: "login" } & LoginProposal) | ({ kind: "replay" } & ReplayDraft);
-const isLogin = (card: ChatCard): card is { kind: "login" } & LoginProposal => "kind" in card && card.kind === "login";
-const isReplay = (card: ChatCard): card is { kind: "replay" } & ReplayDraft => "kind" in card && card.kind === "replay";
+type ChatCard =
+  | ScanProposal
+  | ({ kind: "login" } & LoginProposal)
+  | ({ kind: "replay" } & ReplayDraft)
+  | { kind: "action"; action: PendingAction };
+const isLogin = (card: ChatCard): card is { kind: "login" } & LoginProposal =>
+  "kind" in card && card.kind === "login";
+const isReplay = (card: ChatCard): card is { kind: "replay" } & ReplayDraft =>
+  "kind" in card && card.kind === "replay";
+const isAction = (card: ChatCard): card is { kind: "action"; action: PendingAction } =>
+  "kind" in card && card.kind === "action";
 import {
   AI_TOOLS,
   findHistory,
@@ -41,6 +49,15 @@ import {
   type ScanProposal,
   type ToolContext,
 } from "@/lib/ai-tools";
+import {
+  FEATURE_TOOLS,
+  runApprovedAction,
+  runFeatureTool,
+  type PendingAction,
+} from "@/lib/ai-feature-tools";
+import { useIntruder } from "@/components/intruder-provider";
+import { useOptionalFlows } from "@/components/flows-provider";
+import { useOptionalMatrix } from "@/components/matrix-provider";
 import { authorizedFetch } from "@/lib/api-auth";
 import { API_BASE } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -62,7 +79,7 @@ type Reply = {
   model: string;
   ms: number;
 };
-const MAX_TOOL_ROUNDS = 8;
+const MAX_TOOL_ROUNDS = 12;
 const REDACT_KEY = "slurp.ai.redact";
 
 const TOOL_LABELS: Record<string, (args: Record<string, unknown>) => string> = {
@@ -78,6 +95,26 @@ const TOOL_LABELS: Record<string, (args: Record<string, unknown>) => string> = {
   propose_login: (a) => `Drafted a login for ${String(a["profile"] ?? "")}`,
   create_replay_tab: (a) => `Opened a Replay tab${a["name"] ? `: ${String(a["name"])}` : ""}`,
   edit_replay_tab: (a) => `Edited Replay tab ${String(a["tab_id"] ?? "")}`,
+  get_intruder: () => "Read Intruder",
+  set_intruder: () => "Updated the Intruder attack",
+  get_intruder_results: () => "Read Intruder results",
+  propose_intruder_attack: () => "Proposed an Intruder attack",
+  list_flows: (a) => (a["flow_id"] ? "Read a flow" : "Listed Flows"),
+  save_flow: (a) => (a["flow_id"] ? "Updated a flow" : `Created flow ${String(a["name"] ?? "")}`),
+  propose_flow_run: () => "Proposed a flow run",
+  get_graphql: () => "Read the GraphQL draft",
+  set_graphql: () => "Updated the GraphQL draft",
+  get_matrix: () => "Read Authorization Matrix",
+  propose_matrix_run: () => "Proposed a matrix run",
+  get_proxy_controls: () => "Read Intercept and Scope",
+  set_intercept: (a) =>
+    `Intercept ${[a["requests"] !== undefined ? `requests ${a["requests"] ? "on" : "off"}` : "", a["responses"] !== undefined ? `responses ${a["responses"] ? "on" : "off"}` : ""].filter(Boolean).join(", ")}`,
+  propose_held_action: (a) => `Proposed to ${String(a["action"] ?? "forward")} a held item`,
+  set_scope: () => "Updated Scope",
+  list_websockets: () => "Listed WebSocket connections",
+  get_websocket_messages: () => "Read WebSocket messages",
+  create_websocket_replay_tab: () => "Opened a WebSocket Replay tab",
+  propose_delete: (a) => `Proposed deleting a ${String(a["kind"] ?? "item").replace("_", " ")}`,
 };
 type Active = { name: string; model: string } | null;
 
@@ -254,14 +291,21 @@ function LoginCard({ login, context }: { login: LoginProposal; context: ToolCont
     setState("sending");
     setFailed(false);
     const request = tab.request;
-    const result = await sendHttpRequest({ data: { ...request, method: request.method as "POST", timeout: 30000 } });
+    const result = await sendHttpRequest({
+      data: { ...request, method: request.method as "POST", timeout: 30000 },
+    });
     if (!result.ok) {
       setState("idle");
       setFailed(true);
       setOutcome(result.error);
       return;
     }
-    const response = { ...request, ...result, id: Date.now(), timestamp: new Date().toISOString() } as Traffic & { setCookies: string[] };
+    const response = {
+      ...request,
+      ...result,
+      id: Date.now(),
+      timestamp: new Date().toISOString(),
+    } as Traffic & { setCookies: string[] };
     context.updateReplayResponse?.(login.tabId, response);
     const url = new URL(request.url);
     const cookies = cookiesFromSetCookie(result.setCookies ?? [], url);
@@ -269,7 +313,9 @@ function LoginCard({ login, context }: { login: LoginProposal; context: ToolCont
     if (result.status >= 400) {
       setState("idle");
       setFailed(true);
-      setOutcome(`Login returned ${result.status} ${result.statusText}. Check the request in Replay and send again.`);
+      setOutcome(
+        `Login returned ${result.status} ${result.statusText}. Check the request in Replay and send again.`,
+      );
       return;
     }
     const saved = saveProfile(context, login.profile, {
@@ -293,24 +339,37 @@ function LoginCard({ login, context }: { login: LoginProposal; context: ToolCont
     );
   };
   return (
-    <div role="group" aria-label="Login proposal" className="space-y-2 rounded-md border border-primary/40 bg-primary/5 p-3 text-xs">
+    <div
+      role="group"
+      aria-label="Login proposal"
+      className="space-y-2 rounded-md border border-primary/40 bg-primary/5 p-3 text-xs"
+    >
       <div className="flex items-center gap-2 font-medium">
         <KeyRound className="size-4 text-primary" />
         Sign in as “{login.profile}”
       </div>
       <p className="break-all font-mono text-[11px]">{login.label}</p>
       <p className="text-muted-foreground">
-        Opened as the Replay tab “Login: {login.profile}”. Sending it signs in to this target and saves the cookies and token it returns in the profile.
+        Opened as the Replay tab “Login: {login.profile}”. Sending it signs in to this target and
+        saves the cookies and token it returns in the profile.
       </p>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={state === "sending" || state === "done"} onClick={() => void send()}>
+        <Button
+          size="sm"
+          disabled={state === "sending" || state === "done"}
+          onClick={() => void send()}
+        >
           {state === "sending" ? "Sending…" : state === "done" ? "Sent" : "Send and save profile"}
         </Button>
         <Button size="sm" variant="outline" onClick={() => void navigate({ to: "/replay" })}>
           Review in Replay
         </Button>
       </div>
-      {outcome && <p role="status" className={failed ? "text-warning" : "text-primary"}>{outcome}</p>}
+      {outcome && (
+        <p role="status" className={failed ? "text-warning" : "text-primary"}>
+          {outcome}
+        </p>
+      )}
     </div>
   );
 }
@@ -326,17 +385,81 @@ function ReplayCard({ draft, context }: { draft: ReplayDraft; context: ToolConte
     void navigate({ to: "/replay" });
   };
   return (
-    <div role="group" aria-label="Replay draft" className="space-y-2 rounded-md border border-border bg-background/60 p-3 text-xs">
+    <div
+      role="group"
+      aria-label="Replay draft"
+      className="space-y-2 rounded-md border border-border bg-background/60 p-3 text-xs"
+    >
       <div className="flex items-center gap-2 font-medium">
         <Send className="size-4 text-primary" />
         {draft.action === "created" ? "Replay tab opened" : "Replay tab edited"}: {draft.name}
       </div>
       <p className="break-all font-mono text-[11px]">{draft.label}</p>
-      {draft.changes.length > 0 && <p className="text-muted-foreground">Changed: {draft.changes.join(", ")}</p>}
-      <p className="text-muted-foreground">Not sent. Review it in Replay and click Send when it looks right.</p>
+      {draft.changes.length > 0 && (
+        <p className="text-muted-foreground">Changed: {draft.changes.join(", ")}</p>
+      )}
+      <p className="text-muted-foreground">
+        Not sent. Review it in Replay and click Send when it looks right.
+      </p>
       <Button size="sm" variant="outline" onClick={open}>
         Open in Replay
       </Button>
+    </div>
+  );
+}
+
+function ActionCard({ action, context }: { action: PendingAction; context: ToolContext }) {
+  const [state, setState] = useState<"idle" | "running" | "done" | "dismissed">("idle");
+  const [outcome, setOutcome] = useState<{ text: string; failed: boolean } | null>(null);
+  const approve = async () => {
+    setState("running");
+    try {
+      setOutcome({ text: await runApprovedAction(action, context), failed: false });
+      setState("done");
+    } catch (error) {
+      setOutcome({
+        text: error instanceof Error ? error.message : "It did not run.",
+        failed: true,
+      });
+      setState("idle");
+    }
+  };
+  return (
+    <div
+      role="group"
+      aria-label="Action to approve"
+      className={cn(
+        "space-y-2 rounded-md border p-3 text-xs",
+        action.danger ? "border-destructive/40 bg-destructive/5" : "border-primary/40 bg-primary/5",
+      )}
+    >
+      <div className="font-medium">{action.title}</div>
+      <p className="break-all font-mono text-[11px]">{action.label}</p>
+      {action.detail && <p className="text-muted-foreground">{action.detail}</p>}
+      {action.warning && <p className="text-warning">{action.warning}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant={action.danger ? "destructive" : "default"}
+          disabled={state !== "idle"}
+          onClick={() => void approve()}
+        >
+          {state === "running" ? "Working…" : state === "done" ? "Done" : action.confirm}
+        </Button>
+        {state === "idle" && (
+          <Button size="sm" variant="outline" onClick={() => setState("dismissed")}>
+            Not now
+          </Button>
+        )}
+      </div>
+      {state === "dismissed" && (
+        <p className="text-muted-foreground">Skipped. Nothing was changed.</p>
+      )}
+      {outcome && (
+        <p role="status" className={outcome.failed ? "text-warning" : "text-primary"}>
+          {outcome.text}
+        </p>
+      )}
     </div>
   );
 }
@@ -408,29 +531,52 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
   });
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const { traffic, sessions, setSessions, setActive: setActiveReplay, ensureTrafficDetails } = useInspector();
+  const inspector = useInspector();
+  const {
+    traffic,
+    sessions,
+    setSessions,
+    setActive: setActiveReplay,
+    ensureTrafficDetails,
+  } = inspector;
+  const intruder = useIntruder();
+  const flows = useOptionalFlows();
+  const matrix = useOptionalMatrix();
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const reservedTab = useRef(0);
   const scan = useOptionalScan();
   const profiles = useAuthProfiles();
   const context: ToolContext = {
-    addReplayTab: (name, request) => {
+    addReplayTab: (name, request, extra) => {
       // Ids are reserved here so several logins drafted in one answer never share a tab.
       const id = Math.max(nextReplayTabId(sessionsRef.current), reservedTab.current + 1);
       reservedTab.current = id;
-      setSessions((previous) => [...previous, { id, name, customName: true, request }]);
+      setSessions((previous) => [
+        ...previous,
+        { id, name, customName: true, request, ...(extra?.wsKind && { wsKind: extra.wsKind }) },
+      ]);
       return id;
     },
     editReplayTab: (tabId, change) =>
       setSessions((previous) =>
         previous.map((tab) =>
-          tab.id === tabId ? { ...tab, request: change.request, ...(change.name && { name: change.name, customName: true }) } : tab,
+          tab.id === tabId
+            ? {
+                ...tab,
+                request: change.request,
+                ...(change.name && { name: change.name, customName: true }),
+              }
+            : tab,
         ),
       ),
     focusReplayTab: (tabId) => setActiveReplay(tabId),
     updateReplayResponse: (tabId, response) =>
-      setSessions((previous) => previous.map((tab) => (tab.id === tabId ? { ...tab, response, error: undefined, loading: false } : tab))),
+      setSessions((previous) =>
+        previous.map((tab) =>
+          tab.id === tabId ? { ...tab, response, error: undefined, loading: false } : tab,
+        ),
+      ),
     profiles: profiles?.ready ? { document: profiles.document, update: profiles.update } : null,
     traffic,
     sessions,
@@ -438,6 +584,56 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
     workspace: scan?.workspace ?? null,
     localRuns: scan?.localRuns ?? [],
     redact,
+    features: {
+      intruder: intruder && {
+        workspace: intruder.workspace,
+        ready: intruder.ready,
+        config: intruder.config,
+        update: intruder.update,
+        active: intruder.active,
+        run: intruder.run,
+        localRuns: intruder.localRuns,
+        getLocalResults: intruder.getLocalResults,
+        start: intruder.start,
+      },
+      flows: flows && {
+        workspace: flows.workspace,
+        ready: flows.ready,
+        document: flows.document,
+        update: flows.update,
+        activeRun: flows.activeRun,
+        localRuns: flows.localRuns,
+        start: (flow) => flows.start(flow),
+      },
+      matrix: matrix && {
+        workspace: scan?.workspace ?? null,
+        run: matrix.run,
+        localRuns: matrix.localRuns,
+        busy: matrix.busy,
+        start: matrix.start,
+      },
+      intercept: inspector.intercept && {
+        settings: inspector.intercept,
+        held: inspector.held ?? [],
+        set: inspector.setIntercept,
+        forward: inspector.forwardHeld,
+        drop: inspector.dropHeld,
+      },
+      scope:
+        typeof inspector.scope === "string"
+          ? {
+              domains: inspector.scope.split(/[\s,]+/).filter(Boolean),
+              enabled: inspector.scopeEnabled,
+              update: inspector.updateScope,
+            }
+          : null,
+      websocketWorkspace: inspector.view === "all" ? "" : inspector.view,
+      closeReplayTab: (id) =>
+        setSessions((previous) => {
+          const rest = previous.filter((tab) => tab.id !== id);
+          return rest.length ? rest : previous;
+        }),
+    },
   };
   // The tool loop reads the latest data even while it runs.
   const contextRef = useRef(context);
@@ -458,7 +654,7 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
     const response = await authorizedFetch(`${API_BASE}/api/ai/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: conversation, tools: AI_TOOLS }),
+      body: JSON.stringify({ messages: conversation, tools: [...AI_TOOLS, ...FEATURE_TOOLS] }),
     });
     const body = (await response.json().catch(() => ({}))) as Partial<Reply> & { error?: string };
     if (!response.ok) throw new Error(body.error || `AI request failed (${response.status})`);
@@ -497,11 +693,25 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
         for (const call of calls) {
           let result: unknown;
           try {
-            const outcome = await runTool(call.name, call.arguments ?? {}, contextRef.current);
+            const args = call.arguments ?? {};
+            const feature = await runFeatureTool(call.name, args, contextRef.current);
+            const outcome = feature
+              ? { result: feature.result }
+              : await runTool(call.name, args, contextRef.current);
             result = outcome.result;
-            const card: ChatCard | undefined =
-              outcome.proposal ??
-              (outcome.login ? { kind: "login", ...outcome.login } : outcome.replay ? { kind: "replay", ...outcome.replay } : undefined);
+            const card: ChatCard | undefined = feature
+              ? feature.action
+                ? { kind: "action", action: feature.action }
+                : feature.replayTab
+                  ? { kind: "replay", ...feature.replayTab, action: "created", changes: [] }
+                  : undefined
+              : "proposal" in outcome && outcome.proposal
+                ? outcome.proposal
+                : "login" in outcome && outcome.login
+                  ? { kind: "login", ...outcome.login }
+                  : "replay" in outcome && outcome.replay
+                    ? { kind: "replay", ...outcome.replay }
+                    : undefined;
             if (card) {
               found = { ...found, [call.id]: card };
               setProposals(found);
@@ -697,6 +907,8 @@ export function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => v
               return proposal ? (
                 isLogin(proposal) ? (
                   <LoginCard key={index} login={proposal} context={context} />
+                ) : isAction(proposal) ? (
+                  <ActionCard key={index} action={proposal.action} context={context} />
                 ) : isReplay(proposal) ? (
                   <ReplayCard key={index} draft={proposal} context={context} />
                 ) : (

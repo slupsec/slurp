@@ -168,3 +168,39 @@ export function takeGraphqlSeed(): HttpRequest | undefined {
     return undefined;
   }
 }
+
+export const GRAPHQL_DRAFT_KEY = "slurp-graphql-draft";
+/** Fired when the draft changes outside the GraphQL page (AI Chat), so an open page reloads it. */
+export const GRAPHQL_DRAFT_EVENT = "slurp-graphql-draft-changed";
+/** The GraphQL page draft as stored in this browser tab (headers as `Name: value` lines). */
+export type StoredGraphqlDraft = {
+  endpoint: string;
+  headers: string;
+  query: string;
+  variables: string;
+  operationName: string;
+};
+export const emptyStoredGraphqlDraft: StoredGraphqlDraft = {
+  endpoint: "",
+  headers: "",
+  query: "",
+  variables: "",
+  operationName: "",
+};
+export function readStoredGraphqlDraft(): StoredGraphqlDraft {
+  try {
+    const raw = JSON.parse(
+      sessionStorage.getItem(GRAPHQL_DRAFT_KEY) ?? "{}",
+    ) as Partial<StoredGraphqlDraft>;
+    const out = { ...emptyStoredGraphqlDraft };
+    for (const key of Object.keys(out) as (keyof StoredGraphqlDraft)[])
+      if (typeof raw[key] === "string") out[key] = raw[key];
+    return out;
+  } catch {
+    return { ...emptyStoredGraphqlDraft };
+  }
+}
+export function writeStoredGraphqlDraft(draft: StoredGraphqlDraft) {
+  sessionStorage.setItem(GRAPHQL_DRAFT_KEY, JSON.stringify(draft));
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(GRAPHQL_DRAFT_EVENT));
+}

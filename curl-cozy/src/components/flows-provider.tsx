@@ -40,6 +40,8 @@ interface FlowsState {
   retryRunSave: () => void;
 }
 const Context = createContext<FlowsState | null>(null);
+/** The provider state, or null outside the provider (AI Chat tests render without it). */
+export const useOptionalFlows = () => useContext(Context);
 export const useFlows = () => {
   const state = useContext(Context);
   if (!state) throw Error("Flows provider missing");

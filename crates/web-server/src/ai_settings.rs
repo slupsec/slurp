@@ -506,6 +506,9 @@ call propose_login once per account with the login request (copy the format of a
 the user sends it and Slurp saves the profile from the response. If the user pastes a token or cookie, pass it to create_profile with the origin. \
 To prepare a request for manual testing, call create_replay_tab (copy a captured request with from_history_id and change only what is needed) \
 or edit_replay_tab to change an existing tab; these never send anything, so tell the user to review the tab and click Send. \
+You can also read and configure Intruder, Flows, the GraphQL explorer, Authorization Matrix, Intercept, Scope and WebSocket history. \
+Configuring is direct, but starting an attack, flow or matrix, forwarding or dropping held traffic, and deleting saved work only show the user a card: \
+never claim they ran until a later message shows the result. \
 Assume the user tests systems they own or are authorized to test.";
 
 #[derive(Deserialize)]
@@ -552,8 +555,8 @@ pub async fn chat_endpoint(Extension(store): Extension<AiStore>, Json(request): 
         return Err(fail(StatusCode::BAD_REQUEST, "Messages are user, assistant or tool turns and end with a user or tool message"));
     }
     let tool_name = |n: &str| !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    if request.tools.len() > 32 || !request.tools.iter().all(|t| tool_name(&t.name) && t.parameters.is_object()) {
-        return Err(fail(StatusCode::BAD_REQUEST, "Up to 32 tools with names of letters, digits, _ or - and an object schema"));
+    if request.tools.len() > 64 || !request.tools.iter().all(|t| tool_name(&t.name) && t.parameters.is_object()) {
+        return Err(fail(StatusCode::BAD_REQUEST, "Up to 64 tools with names of letters, digits, _ or - and an object schema"));
     }
     let size: usize = messages.iter().map(|m| m.content.len() + m.tool_calls.iter().map(|c| c.arguments.to_string().len()).sum::<usize>()).sum();
     if size > 600_000 {

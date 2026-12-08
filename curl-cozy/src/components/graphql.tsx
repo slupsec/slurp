@@ -19,10 +19,13 @@ import {
   fromCapturedRequest,
   parseHeaderLines,
   takeGraphqlSeed,
+  GRAPHQL_DRAFT_EVENT,
+  GRAPHQL_DRAFT_KEY,
+  readStoredGraphqlDraft,
 } from "@/lib/graphql/request";
 import { parseIntrospection, printSchema, type Operation, type Schema } from "@/lib/graphql/schema";
 
-const DRAFT_KEY = "slurp-graphql-draft";
+const DRAFT_KEY = GRAPHQL_DRAFT_KEY;
 const TIMEOUT = 30_000;
 /** Schemas stay loaded while navigating within the app; they can be large, so they are not persisted. */
 const schemaCache = new Map<string, Schema>();
@@ -102,6 +105,13 @@ export function GraphqlView() {
       /* the draft is just not remembered */
     }
   }, [draft]);
+
+  // AI Chat can rewrite the draft while this page is open.
+  useEffect(() => {
+    const reload = () => setDraft(readStoredGraphqlDraft());
+    window.addEventListener(GRAPHQL_DRAFT_EVENT, reload);
+    return () => window.removeEventListener(GRAPHQL_DRAFT_EVENT, reload);
+  }, []);
 
   // A request opened from History fills the editor, whether it was ready before the page opened or not.
   useEffect(() => {

@@ -1,7 +1,14 @@
 import type { HttpRequest, Traffic } from "@/lib/traffic";
 import type { Finding, ScanRun } from "@/lib/scan/types";
 import { fetchScanFindings } from "@/lib/scan-api";
-import { newProfile, validateProfiles, type AuthProfile, type ProfileCookie, type ProfilesDocument } from "@/lib/auth-profiles";
+import type { FeatureAccess } from "@/lib/ai-feature-tools";
+import {
+  newProfile,
+  validateProfiles,
+  type AuthProfile,
+  type ProfileCookie,
+  type ProfilesDocument,
+} from "@/lib/auth-profiles";
 
 /** What the AI may call. Tools read data, save profiles, or draft Replay tabs and scans; nothing sends a request without the user. */
 export type AiTool = { name: string; description: string; parameters: Record<string, unknown> };
@@ -24,7 +31,8 @@ export const AI_TOOLS: AiTool[] = [
   },
   {
     name: "get_request",
-    description: "Read one HTTP History request and its response (headers and body, long bodies are cut).",
+    description:
+      "Read one HTTP History request and its response (headers and body, long bodies are cut).",
     parameters: {
       type: "object",
       properties: { id: { type: "string", description: "The id from search_history" } },
@@ -51,7 +59,10 @@ export const AI_TOOLS: AiTool[] = [
     parameters: {
       type: "object",
       properties: {
-        severity: { type: "string", description: "Only this severity: critical, high, medium, low or info" },
+        severity: {
+          type: "string",
+          description: "Only this severity: critical, high, medium, low or info",
+        },
         search: { type: "string", description: "Text to find in the title, URL or check" },
         limit: { type: "integer", description: "Maximum results, 1-50 (default 20)" },
       },
@@ -73,15 +84,32 @@ export const AI_TOOLS: AiTool[] = [
     parameters: {
       type: "object",
       properties: {
-        name: { type: "string", description: "Account label, e.g. \"User A (alice)\"" },
-        source: { type: "string", enum: ["history", "replay"], description: "Where the signed-in request is" },
-        id: { type: "string", description: "History request id, or Replay tab id. Leave out when using pasted credentials." },
-        origin: { type: "string", description: "With pasted credentials: the app origin, e.g. https://app.example.com" },
-        headers: { type: "object", description: "Header values the user gave, e.g. {\"Authorization\": \"Bearer …\"}" },
-        cookies: { type: "string", description: "Cookies the user gave, as name=value; name2=value2" },
+        name: { type: "string", description: 'Account label, e.g. "User A (alice)"' },
+        source: {
+          type: "string",
+          enum: ["history", "replay"],
+          description: "Where the signed-in request is",
+        },
+        id: {
+          type: "string",
+          description:
+            "History request id, or Replay tab id. Leave out when using pasted credentials.",
+        },
+        origin: {
+          type: "string",
+          description: "With pasted credentials: the app origin, e.g. https://app.example.com",
+        },
+        headers: {
+          type: "object",
+          description: 'Header values the user gave, e.g. {"Authorization": "Bearer …"}',
+        },
+        cookies: {
+          type: "string",
+          description: "Cookies the user gave, as name=value; name2=value2",
+        },
         variables: {
           type: "object",
-          description: "Optional non-secret string values for this account, e.g. {\"userId\": \"42\"}",
+          description: 'Optional non-secret string values for this account, e.g. {"userId": "42"}',
         },
       },
       required: ["name"],
@@ -96,11 +124,20 @@ export const AI_TOOLS: AiTool[] = [
     parameters: {
       type: "object",
       properties: {
-        profile: { type: "string", description: "Profile name for the account, e.g. \"User A (alice)\"" },
+        profile: {
+          type: "string",
+          description: 'Profile name for the account, e.g. "User A (alice)"',
+        },
         method: { type: "string", description: "Usually POST" },
         url: { type: "string", description: "Login endpoint, http:// or https://" },
-        headers: { type: "object", description: "Request headers, e.g. {\"Content-Type\": \"application/json\"}" },
-        body: { type: "string", description: "Request body with the username and password the user provided" },
+        headers: {
+          type: "object",
+          description: 'Request headers, e.g. {"Content-Type": "application/json"}',
+        },
+        body: {
+          type: "string",
+          description: "Request body with the username and password the user provided",
+        },
       },
       required: ["profile", "method", "url"],
     },
@@ -113,13 +150,23 @@ export const AI_TOOLS: AiTool[] = [
     parameters: {
       type: "object",
       properties: {
-        from_history_id: { type: "string", description: "Copy this HTTP History request (id from search_history)" },
+        from_history_id: {
+          type: "string",
+          description: "Copy this HTTP History request (id from search_history)",
+        },
         from_replay_tab_id: { type: "integer", description: "Copy this Replay tab" },
-        name: { type: "string", description: "Short tab name, e.g. \"IDOR: order 1002\"" },
+        name: { type: "string", description: 'Short tab name, e.g. "IDOR: order 1002"' },
         method: { type: "string", description: "HTTP method, e.g. GET" },
         url: { type: "string", description: "Full http:// or https:// URL" },
-        headers: { type: "object", description: "Headers to add or replace, e.g. {\"Content-Type\": \"application/json\"}" },
-        remove_headers: { type: "array", items: { type: "string" }, description: "Header names to remove" },
+        headers: {
+          type: "object",
+          description: 'Headers to add or replace, e.g. {"Content-Type": "application/json"}',
+        },
+        remove_headers: {
+          type: "array",
+          items: { type: "string" },
+          description: "Header names to remove",
+        },
         body: { type: "string", description: "New request body (replaces the copied body)" },
       },
     },
@@ -137,7 +184,11 @@ export const AI_TOOLS: AiTool[] = [
         method: { type: "string" },
         url: { type: "string", description: "Full http:// or https:// URL" },
         headers: { type: "object", description: "Headers to add or replace" },
-        remove_headers: { type: "array", items: { type: "string" }, description: "Header names to remove" },
+        remove_headers: {
+          type: "array",
+          items: { type: "string" },
+          description: "Header names to remove",
+        },
         body: { type: "string", description: "New request body (replaces the whole body)" },
       },
       required: ["tab_id"],
@@ -150,7 +201,11 @@ export const AI_TOOLS: AiTool[] = [
     parameters: {
       type: "object",
       properties: {
-        source: { type: "string", enum: ["history", "replay"], description: "Where the request is" },
+        source: {
+          type: "string",
+          enum: ["history", "replay"],
+          description: "Where the request is",
+        },
         id: { type: "string", description: "History request id, or Replay tab id" },
         mode: { type: "string", enum: ["passive", "active"] },
         reason: { type: "string", description: "One sentence on what the scan should find" },
@@ -178,11 +233,21 @@ export type ProfilesAccess = {
 export type LoginProposal = { tabId: number; profile: string; label: string };
 
 /** A Replay tab the AI opened or changed; shown to the user as a card. Nothing was sent. */
-export type ReplayDraft = { tabId: number; action: "created" | "edited"; name: string; label: string; changes: string[] };
+export type ReplayDraft = {
+  tabId: number;
+  action: "created" | "edited";
+  name: string;
+  label: string;
+  changes: string[];
+};
 
 export type ToolContext = {
   /** Opens a new Replay tab and returns its id. */
-  addReplayTab?: (name: string, request: HttpRequest) => number;
+  addReplayTab?: (
+    name: string,
+    request: HttpRequest,
+    extra?: { wsKind?: "text" | "binary" },
+  ) => number;
   /** Replaces the request (and optionally the name) of a Replay tab. */
   editReplayTab?: (tabId: number, change: { name?: string; request: HttpRequest }) => void;
   /** Makes a Replay tab the selected one. */
@@ -197,11 +262,14 @@ export type ToolContext = {
   details: (row: Traffic) => Promise<Traffic>;
   workspace: string | null;
   localRuns: ScanRun[];
+  /** Intruder, Flows, Matrix, Intercept, Scope and WebSocket access for the feature tools. */
+  features?: FeatureAccess;
   /** Hide credentials in headers before they reach the AI provider. */
   redact: boolean;
 };
 
-const SECRET_HEADERS = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-csrf-token|x-xsrf-token)$/i;
+export const SECRET_HEADERS =
+  /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-csrf-token|x-xsrf-token)$/i;
 const BODY_LIMIT = 6000;
 const SEVERITY = ["critical", "high", "medium", "low", "info"];
 
@@ -215,12 +283,14 @@ export function redactHeaders(headers: Record<string, string>, redact: boolean) 
   );
 }
 
-const cut = (text: string) =>
-  text.length > BODY_LIMIT ? `${text.slice(0, BODY_LIMIT)}\n… (${text.length - BODY_LIMIT} more characters)` : text;
+export const cut = (text: string) =>
+  text.length > BODY_LIMIT
+    ? `${text.slice(0, BODY_LIMIT)}\n… (${text.length - BODY_LIMIT} more characters)`
+    : text;
 
 const rowId = (row: Traffic) => row.apiId ?? String(row.id);
-const clampLimit = (value: unknown) => Math.min(50, Math.max(1, Number(value) || 20));
-const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+export const clampLimit = (value: unknown) => Math.min(50, Math.max(1, Number(value) || 20));
+export const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
 export function findHistory(context: ToolContext, id: string) {
   return context.traffic.find((row) => rowId(row) === id || String(row.id) === id);
@@ -232,7 +302,12 @@ export function findReplay(context: ToolContext, id: string | number) {
 
 function exchange(request: HttpRequest, response: Traffic | undefined, redact: boolean) {
   return {
-    request: { method: request.method, url: request.url, headers: redactHeaders(request.headers, redact), body: cut(request.body ?? "") },
+    request: {
+      method: request.method,
+      url: request.url,
+      headers: redactHeaders(request.headers, redact),
+      body: cut(request.body ?? ""),
+    },
     response: response
       ? {
           status: response.status,
@@ -260,14 +335,18 @@ function summarize(finding: Finding, url: string, method: string) {
 }
 
 async function listFindings(context: ToolContext, args: Record<string, unknown>) {
-  const severity = SEVERITY.includes(text(args["severity"]).toLowerCase()) ? text(args["severity"]).toLowerCase() : "";
+  const severity = SEVERITY.includes(text(args["severity"]).toLowerCase())
+    ? text(args["severity"]).toLowerCase()
+    : "";
   const search = text(args["search"]);
   const limit = clampLimit(args["limit"]);
   if (context.workspace) {
     const page = await fetchScanFindings(context.workspace, 0, search, "", severity);
     return {
       total: page.total,
-      findings: page.data.slice(0, limit).map((item) => summarize(item.finding, item.url, item.method)),
+      findings: page.data
+        .slice(0, limit)
+        .map((item) => summarize(item.finding, item.url, item.method)),
     };
   }
   const needle = search.toLowerCase();
@@ -282,7 +361,8 @@ async function listFindings(context: ToolContext, args: Record<string, unknown>)
 }
 
 /** Headers that carry a login, copied into a profile. Cookies go to its cookie jar instead. */
-const CREDENTIAL_HEADERS = /^(authorization|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token|x-session-token|x-amz-security-token)$/i;
+const CREDENTIAL_HEADERS =
+  /^(authorization|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token|x-session-token|x-amz-security-token)$/i;
 
 function cookiesFrom(header: string, url: URL): ProfileCookie[] {
   const now = Date.now();
@@ -292,9 +372,15 @@ function cookiesFrom(header: string, url: URL): ProfileCookie[] {
     .filter(Boolean)
     .map((part) => {
       const at = part.indexOf("=");
-      return { name: (at < 0 ? part : part.slice(0, at)).trim(), value: at < 0 ? "" : part.slice(at + 1).trim() };
+      return {
+        name: (at < 0 ? part : part.slice(0, at)).trim(),
+        value: at < 0 ? "" : part.slice(at + 1).trim(),
+      };
     })
-    .filter((c) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(c.name) && !/[\x00-\x20\x7f;,]/.test(c.value))
+    .filter(
+      // eslint-disable-next-line no-control-regex -- cookie values may not contain control characters
+      (c) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(c.name) && !/[\x00-\x20\x7f;,]/.test(c.value),
+    )
     .slice(0, 100)
     .map((c) => ({
       ...c,
@@ -310,13 +396,19 @@ function cookiesFrom(header: string, url: URL): ProfileCookie[] {
 }
 
 /** Builds the profile for one account from a request captured while signed in as it. */
-export function profileFrom(name: string, request: HttpRequest, variables: Record<string, string>, base?: AuthProfile): AuthProfile {
+export function profileFrom(
+  name: string,
+  request: HttpRequest,
+  variables: Record<string, string>,
+  base?: AuthProfile,
+): AuthProfile {
   const url = new URL(request.url);
   const headers: Record<string, string> = {};
   let cookie = "";
   for (const [header, value] of Object.entries(request.headers)) {
     if (/^cookie$/i.test(header)) cookie = cookie ? `${cookie}; ${value}` : value;
-    else if (CREDENTIAL_HEADERS.test(header) && value && !/[\r\n\0]/.test(value)) headers[header] = value;
+    else if (CREDENTIAL_HEADERS.test(header) && value && !/[\r\n\0]/.test(value))
+      headers[header] = value;
   }
   const profile = base ?? newProfile();
   return {
@@ -396,12 +488,27 @@ export function cookiesFromSetCookie(lines: string[], url: URL): ProfileCookie[]
       }
     }
     if (cookie.expires !== null && cookie.expires <= now) continue;
-    if (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(cookie.name) && !/[\x00-\x20\x7f;,]/.test(cookie.value)) cookies.push(cookie);
+    if (
+      /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(cookie.name) &&
+      // eslint-disable-next-line no-control-regex -- cookie values may not contain control characters
+      !/[\x00-\x20\x7f;,]/.test(cookie.value)
+    )
+      cookies.push(cookie);
   }
   return cookies.slice(0, 100);
 }
 
-const TOKEN_KEYS = ["access_token", "accessToken", "id_token", "idToken", "token", "jwt", "auth_token", "authToken", "sessionToken"];
+const TOKEN_KEYS = [
+  "access_token",
+  "accessToken",
+  "id_token",
+  "idToken",
+  "token",
+  "jwt",
+  "auth_token",
+  "authToken",
+  "sessionToken",
+];
 
 /** A bearer token in a JSON login response, at the top level or one level down. */
 export function tokenFromBody(body: string): string | null {
@@ -416,24 +523,42 @@ export function tokenFromBody(body: string): string | null {
     const record = value as Record<string, unknown>;
     for (const key of TOKEN_KEYS) {
       const token = record[key];
-      if (typeof token === "string" && token.length >= 8 && token.length <= 8000 && !/[\s\r\n]/.test(token)) return token;
+      if (
+        typeof token === "string" &&
+        token.length >= 8 &&
+        token.length <= 8000 &&
+        !/[\s\r\n]/.test(token)
+      )
+        return token;
     }
-    if (depth > 0) for (const nested of Object.values(record)) {
-      const token = look(nested, depth - 1);
-      if (token) return token;
-    }
+    if (depth > 0)
+      for (const nested of Object.values(record)) {
+        const token = look(nested, depth - 1);
+        if (token) return token;
+      }
     return null;
   };
   return look(data, 2);
 }
 
-type Credentials = { headers: Record<string, string>; cookies: ProfileCookie[]; origin: string; variables: Record<string, string> };
+type Credentials = {
+  headers: Record<string, string>;
+  cookies: ProfileCookie[];
+  origin: string;
+  variables: Record<string, string>;
+};
 
 /** Creates the named profile, or updates the one with that name. Never returns secret values. */
-export function saveProfile(context: Pick<ToolContext, "profiles">, name: string, credentials: Credentials) {
+export function saveProfile(
+  context: Pick<ToolContext, "profiles">,
+  name: string,
+  credentials: Credentials,
+) {
   if (!context.profiles) return { error: "Profiles are not available here." };
   const document = context.profiles.document;
-  const existing = document.profiles.find((p) => p.name.trim().toLowerCase() === name.toLowerCase());
+  const existing = document.profiles.find(
+    (p) => p.name.trim().toLowerCase() === name.toLowerCase(),
+  );
   const base = existing ?? newProfile();
   const profile: AuthProfile = {
     ...base,
@@ -445,7 +570,9 @@ export function saveProfile(context: Pick<ToolContext, "profiles">, name: string
   };
   const next: ProfilesDocument = {
     ...document,
-    profiles: existing ? document.profiles.map((p) => (p.id === existing.id ? profile : p)) : [...document.profiles, profile],
+    profiles: existing
+      ? document.profiles.map((p) => (p.id === existing.id ? profile : p))
+      : [...document.profiles, profile],
   };
   try {
     validateProfiles(next);
@@ -469,7 +596,12 @@ function stringRecord(raw: unknown, keyPattern: RegExp) {
   const out: Record<string, string> = {};
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (keyPattern.test(key) && (typeof value === "string" || typeof value === "number") && !/[\r\n\0]/.test(String(value))) out[key] = String(value);
+      if (
+        keyPattern.test(key) &&
+        (typeof value === "string" || typeof value === "number") &&
+        !/[\r\n\0]/.test(String(value))
+      )
+        out[key] = String(value);
     }
   }
   return out;
@@ -492,11 +624,17 @@ function createProfile(context: ToolContext, args: Record<string, unknown>) {
     try {
       url = new URL(origin);
     } catch {
-      return { error: "Give either a captured request (source and id) or an origin with the headers or cookies the user provided." };
+      return {
+        error:
+          "Give either a captured request (source and id) or an origin with the headers or cookies the user provided.",
+      };
     }
-    if (!/^https?:$/.test(url.protocol)) return { error: "The origin must be http:// or https://." };
+    if (!/^https?:$/.test(url.protocol))
+      return { error: "The origin must be http:// or https://." };
     const cookie = Object.entries(pastedHeaders).find(([key]) => /^cookie$/i.test(key))?.[1];
-    const headers = Object.fromEntries(Object.entries(pastedHeaders).filter(([key]) => !/^cookie$/i.test(key)));
+    const headers = Object.fromEntries(
+      Object.entries(pastedHeaders).filter(([key]) => !/^cookie$/i.test(key)),
+    );
     const cookies = cookiesFrom([pastedCookies, cookie].filter(Boolean).join("; "), url);
     return saveProfile(context, name, { headers, cookies, origin: url.origin, variables });
   }
@@ -512,17 +650,20 @@ function createProfile(context: ToolContext, args: Record<string, unknown>) {
   // A Replay tab that was sent: a login response sets cookies or returns a token.
   const response = tab?.response as (Traffic & { setCookies?: string[] }) | undefined;
   if (response) {
-    const lines = response.setCookies ?? (response.responseHeaders?.["set-cookie"] ? [response.responseHeaders["set-cookie"]] : []);
+    const lines =
+      response.setCookies ??
+      (response.responseHeaders?.["set-cookie"] ? [response.responseHeaders["set-cookie"]] : []);
     const set = cookiesFromSetCookie(lines, url);
     if (set.length) cookies = set;
     const token = tokenFromBody(response.responseBody ?? "");
-    if (token && !Object.keys(headers).some((h) => /^authorization$/i.test(h))) headers = { ...headers, Authorization: `Bearer ${token}` };
+    if (token && !Object.keys(headers).some((h) => /^authorization$/i.test(h)))
+      headers = { ...headers, Authorization: `Bearer ${token}` };
   }
   return saveProfile(context, name, { headers, cookies, origin: url.origin, variables });
 }
 
-const HIDDEN_VALUE = /^<hidden, \d+ characters>$/;
-const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/;
+export const HIDDEN_VALUE = /^<hidden, \d+ characters>$/;
+export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/;
 const MANAGED_HEADERS = /^(host|content-length|connection|transfer-encoding)$/i;
 
 type DraftResult = { request: HttpRequest; name?: string; changes: string[] } | { error: string };
@@ -542,19 +683,24 @@ export function draftRequest(base: HttpRequest, args: Record<string, unknown>): 
   }
   let url = base.url;
   if (args["url"] !== undefined) {
-    let parsed: URL;
-    try {
-      parsed = new URL(text(args["url"]));
-    } catch {
-      return { error: "Give a full http:// or https:// URL." };
+    // Keep the text as given: URL parsing would encode Intruder §markers§ and {{variables}}.
+    const raw = text(args["url"]);
+    if (/[\s\0]/.test(raw)) return { error: "The URL must not contain spaces or line breaks." };
+    if (!/^https?:\/\//i.test(raw)) return { error: "The URL must be http:// or https://." };
+    if (!raw.includes("{{")) {
+      try {
+        new URL(raw);
+      } catch {
+        return { error: "Give a full http:// or https:// URL." };
+      }
     }
-    if (!/^https?:$/.test(parsed.protocol)) return { error: "The URL must be http:// or https://." };
-    url = parsed.toString();
+    url = raw;
     if (url !== base.url) changes.push("URL");
   }
   if (!url) return { error: "Give the request URL." };
   const headers = { ...base.headers };
-  const key = (name: string) => Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+  const key = (name: string) =>
+    Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
   const origin = (value: string) => {
     try {
       return new URL(value).origin;
@@ -570,7 +716,9 @@ export function draftRequest(base: HttpRequest, args: Record<string, unknown>): 
         kept.push(name);
       }
   }
-  const removals = Array.isArray(args["remove_headers"]) ? args["remove_headers"].filter((v): v is string => typeof v === "string") : [];
+  const removals = Array.isArray(args["remove_headers"])
+    ? args["remove_headers"].filter((v): v is string => typeof v === "string")
+    : [];
   for (const name of removals.slice(0, 50)) {
     const existing = key(name.trim());
     if (existing) {
@@ -578,7 +726,10 @@ export function draftRequest(base: HttpRequest, args: Record<string, unknown>): 
       changes.push(`removed ${existing}`);
     }
   }
-  const raw = args["headers"] && typeof args["headers"] === "object" && !Array.isArray(args["headers"]) ? (args["headers"] as Record<string, unknown>) : {};
+  const raw =
+    args["headers"] && typeof args["headers"] === "object" && !Array.isArray(args["headers"])
+      ? (args["headers"] as Record<string, unknown>)
+      : {};
   for (const [name, value] of Object.entries(raw).slice(0, 100)) {
     if (!HEADER_NAME.test(name) || MANAGED_HEADERS.test(name)) continue;
     if (typeof value !== "string" && typeof value !== "number") continue;
@@ -593,11 +744,13 @@ export function draftRequest(base: HttpRequest, args: Record<string, unknown>): 
     const dropped = kept.findIndex((k) => k.toLowerCase() === name.toLowerCase());
     if (dropped >= 0) kept.splice(dropped, 1);
   }
-  if (kept.length) changes.push(`removed ${kept.join(", ")} because the request now goes to another site`);
+  if (kept.length)
+    changes.push(`removed ${kept.join(", ")} because the request now goes to another site`);
   let body = base.body ?? "";
   if (args["body"] !== undefined) {
     if (typeof args["body"] !== "string") return { error: "The body must be a string." };
-    if (args["body"].length > 100_000) return { error: "The body is longer than 100,000 characters." };
+    if (args["body"].length > 100_000)
+      return { error: "The body is longer than 100,000 characters." };
     if (args["body"] !== body) changes.push("body");
     body = args["body"];
   }
@@ -613,7 +766,10 @@ function tabName(request: HttpRequest) {
   }
 }
 
-async function createReplayTab(context: ToolContext, args: Record<string, unknown>): Promise<{ result: unknown; replay?: ReplayDraft }> {
+async function createReplayTab(
+  context: ToolContext,
+  args: Record<string, unknown>,
+): Promise<{ result: unknown; replay?: ReplayDraft }> {
   if (!context.addReplayTab) return { result: { error: "Replay is not available here." } };
   let base: HttpRequest = { method: "GET", url: "", headers: {}, body: "" };
   let source = "a new request";
@@ -621,44 +777,85 @@ async function createReplayTab(context: ToolContext, args: Record<string, unknow
   const replayId = args["from_replay_tab_id"];
   if (historyId) {
     const row = findHistory(context, historyId);
-    if (!row) return { result: { error: "No History request has this id. Use search_history first." } };
+    if (!row)
+      return { result: { error: "No History request has this id. Use search_history first." } };
     const full = await context.details(row);
     // Replay derives Host from the URL; captured proxy hop headers would go stale when the URL changes.
-    const headers = Object.fromEntries(Object.entries(full.headers).filter(([key]) => !/^(host|proxy-connection|content-length)$/i.test(key)));
+    const headers = Object.fromEntries(
+      Object.entries(full.headers).filter(
+        ([key]) => !/^(host|proxy-connection|content-length)$/i.test(key),
+      ),
+    );
     base = { method: full.method, url: full.url, headers, body: full.body ?? "" };
     source = `History request ${historyId}`;
   } else if (replayId !== undefined && replayId !== null && replayId !== "") {
     const tab = findReplay(context, Number(replayId));
-    if (!tab) return { result: { error: "No Replay tab has this id. Use list_replay_tabs first." } };
+    if (!tab)
+      return { result: { error: "No Replay tab has this id. Use list_replay_tabs first." } };
     base = { ...tab.request, headers: { ...tab.request.headers } };
     source = `Replay tab ${tab.id}`;
-  } else if (args["url"] === undefined) return { result: { error: "Give from_history_id, from_replay_tab_id or a url." } };
+  } else if (args["url"] === undefined)
+    return { result: { error: "Give from_history_id, from_replay_tab_id or a url." } };
   const draft = draftRequest(base, args);
   if ("error" in draft) return { result: { error: draft.error } };
   const name = draft.name ?? tabName(draft.request);
   const tabId = context.addReplayTab(name, draft.request);
   context.focusReplayTab?.(tabId);
   return {
-    result: { status: "created_not_sent", tab_id: tabId, name, from: source, changes: draft.changes, note: "The user reviews the tab and decides whether to send it." },
-    replay: { tabId, action: "created", name, label: `${draft.request.method} ${draft.request.url}`, changes: draft.changes },
+    result: {
+      status: "created_not_sent",
+      tab_id: tabId,
+      name,
+      from: source,
+      changes: draft.changes,
+      note: "The user reviews the tab and decides whether to send it.",
+    },
+    replay: {
+      tabId,
+      action: "created",
+      name,
+      label: `${draft.request.method} ${draft.request.url}`,
+      changes: draft.changes,
+    },
   };
 }
 
-function editReplayTab(context: ToolContext, args: Record<string, unknown>): { result: unknown; replay?: ReplayDraft } {
+function editReplayTab(
+  context: ToolContext,
+  args: Record<string, unknown>,
+): { result: unknown; replay?: ReplayDraft } {
   if (!context.editReplayTab) return { result: { error: "Replay is not available here." } };
   const tab = findReplay(context, Number(args["tab_id"]));
   if (!tab) return { result: { error: "No Replay tab has this id. Use list_replay_tabs first." } };
-  if ((tab as { loading?: boolean }).loading) return { result: { error: "This tab is sending a request; try again when it finishes." } };
+  if ((tab as { loading?: boolean }).loading)
+    return { result: { error: "This tab is sending a request; try again when it finishes." } };
   const draft = draftRequest(tab.request, args);
   if ("error" in draft) return { result: { error: draft.error } };
   if (draft.name && draft.name !== tab.name) draft.changes.push("name");
-  if (!draft.changes.length) return { result: { status: "unchanged", tab_id: tab.id, note: "The request already matches." } };
-  context.editReplayTab(tab.id, { request: draft.request, ...(draft.name && { name: draft.name }) });
+  if (!draft.changes.length)
+    return {
+      result: { status: "unchanged", tab_id: tab.id, note: "The request already matches." },
+    };
+  context.editReplayTab(tab.id, {
+    request: draft.request,
+    ...(draft.name && { name: draft.name }),
+  });
   context.focusReplayTab?.(tab.id);
   const name = draft.name ?? tab.name;
   return {
-    result: { status: "edited_not_sent", tab_id: tab.id, changes: draft.changes, note: "The user reviews the tab and decides whether to send it." },
-    replay: { tabId: tab.id, action: "edited", name, label: `${draft.request.method} ${draft.request.url}`, changes: draft.changes },
+    result: {
+      status: "edited_not_sent",
+      tab_id: tab.id,
+      changes: draft.changes,
+      note: "The user reviews the tab and decides whether to send it.",
+    },
+    replay: {
+      tabId: tab.id,
+      action: "edited",
+      name,
+      label: `${draft.request.method} ${draft.request.url}`,
+      changes: draft.changes,
+    },
   };
 }
 
@@ -667,7 +864,12 @@ export async function runTool(
   name: string,
   args: Record<string, unknown>,
   context: ToolContext,
-): Promise<{ result: unknown; proposal?: ScanProposal; login?: LoginProposal; replay?: ReplayDraft }> {
+): Promise<{
+  result: unknown;
+  proposal?: ScanProposal;
+  login?: LoginProposal;
+  replay?: ReplayDraft;
+}> {
   switch (name) {
     case "search_history": {
       const search = text(args["search"]).toLowerCase();
@@ -705,7 +907,8 @@ export async function runTool(
     }
     case "get_request": {
       const row = findHistory(context, text(args["id"]));
-      if (!row) return { result: { error: "No History request has this id. Use search_history first." } };
+      if (!row)
+        return { result: { error: "No History request has this id. Use search_history first." } };
       const full = await context.details(row);
       return { result: { id: rowId(full), ...exchange(full, full, context.redact) } };
     }
@@ -723,21 +926,35 @@ export async function runTool(
       };
     case "get_replay_tab": {
       const tab = findReplay(context, Number(args["tab_id"]));
-      if (!tab) return { result: { error: "No Replay tab has this id. Use list_replay_tabs first." } };
-      return { result: { tab_id: tab.id, name: tab.name, ...exchange(tab.request, tab.response, context.redact) } };
+      if (!tab)
+        return { result: { error: "No Replay tab has this id. Use list_replay_tabs first." } };
+      return {
+        result: {
+          tab_id: tab.id,
+          name: tab.name,
+          ...exchange(tab.request, tab.response, context.redact),
+        },
+      };
     }
     case "list_findings":
       return { result: await listFindings(context, args) };
     case "list_profiles":
       return {
         result: context.profiles
-          ? { active: context.profiles.document.profiles.find((p) => p.id === context.profiles?.document.active)?.name ?? null, profiles: context.profiles.document.profiles.map(describeProfile) }
+          ? {
+              active:
+                context.profiles.document.profiles.find(
+                  (p) => p.id === context.profiles?.document.active,
+                )?.name ?? null,
+              profiles: context.profiles.document.profiles.map(describeProfile),
+            }
           : { error: "Profiles are not available here." },
       };
     case "create_profile":
       return { result: createProfile(context, args) };
     case "propose_login": {
-      if (!context.addReplayTab || !context.profiles) return { result: { error: "Replay or Profiles are not available here." } };
+      if (!context.addReplayTab || !context.profiles)
+        return { result: { error: "Replay or Profiles are not available here." } };
       const profile = text(args["profile"]).slice(0, 200);
       const method = text(args["method"]).toUpperCase() || "POST";
       let url: URL;
@@ -747,15 +964,27 @@ export async function runTool(
         return { result: { error: "Give the full login URL." } };
       }
       if (!profile) return { result: { error: "Name the profile for this account." } };
-      if (!/^https?:$/.test(url.protocol)) return { result: { error: "The login URL must be http:// or https://." } };
+      if (!/^https?:$/.test(url.protocol))
+        return { result: { error: "The login URL must be http:// or https://." } };
       if (!/^[A-Z]{3,10}$/.test(method)) return { result: { error: "Invalid HTTP method." } };
       const headers = Object.fromEntries(
-        Object.entries(stringRecord(args["headers"], /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/)).filter(([key]) => !/^(host|content-length|connection|transfer-encoding)$/i.test(key)),
+        Object.entries(stringRecord(args["headers"], /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/)).filter(
+          ([key]) => !/^(host|content-length|connection|transfer-encoding)$/i.test(key),
+        ),
       );
       const body = typeof args["body"] === "string" ? args["body"].slice(0, 100_000) : "";
-      const tabId = context.addReplayTab(`Login: ${profile}`, { method, url: url.toString(), headers, body });
+      const tabId = context.addReplayTab(`Login: ${profile}`, {
+        method,
+        url: url.toString(),
+        headers,
+        body,
+      });
       return {
-        result: { status: "waiting_for_user", replay_tab_id: tabId, note: "The user sees the login request and decides whether to send it. When sent, Slurp saves the profile from the response. It has not been sent yet." },
+        result: {
+          status: "waiting_for_user",
+          replay_tab_id: tabId,
+          note: "The user sees the login request and decides whether to send it. When sent, Slurp saves the profile from the response. It has not been sent yet.",
+        },
         login: { tabId, profile, label: `${method} ${url.toString()}` },
       };
     }
@@ -767,7 +996,8 @@ export async function runTool(
       const source = args["source"] === "replay" ? "replay" : "history";
       const id = text(String(args["id"] ?? ""));
       const mode = args["mode"] === "active" ? "active" : "passive";
-      const target = source === "history" ? findHistory(context, id) : findReplay(context, id)?.request;
+      const target =
+        source === "history" ? findHistory(context, id) : findReplay(context, id)?.request;
       if (!target) return { result: { error: `No ${source} request has id ${id}.` } };
       const proposal: ScanProposal = {
         source,
@@ -777,7 +1007,10 @@ export async function runTool(
         label: `${target.method} ${target.url}`,
       };
       return {
-        result: { status: "proposed", note: "The user sees a card and decides whether to configure and start this scan. It has not run." },
+        result: {
+          status: "proposed",
+          note: "The user sees a card and decides whether to configure and start this scan. It has not run.",
+        },
         proposal,
       };
     }
