@@ -475,6 +475,9 @@ impl TrafficStorage {
             CREATE TABLE IF NOT EXISTS flow_documents (
                 workspace_id TEXT PRIMARY KEY, data TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS agent_documents (
+                workspace_id TEXT PRIMARY KEY, data TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS flow_runs (
                 workspace_id TEXT NOT NULL, id TEXT NOT NULL, started_at TEXT NOT NULL,
                 data TEXT NOT NULL, PRIMARY KEY(workspace_id,id)
@@ -928,6 +931,7 @@ impl TrafficStorage {
             db.execute("DELETE FROM auth_profiles WHERE workspace_id = ?1", params![id])?;
             db.execute("DELETE FROM matrix_runs WHERE workspace_id = ?1", params![id])?;
             db.execute("DELETE FROM flow_documents WHERE workspace_id = ?1", params![id])?;
+            db.execute("DELETE FROM agent_documents WHERE workspace_id = ?1", params![id])?;
             db.execute("DELETE FROM flow_runs WHERE workspace_id = ?1", params![id])?;
             db.execute("DELETE FROM capture_clients WHERE workspace_id = ?1", params![id])?;
             if db.execute("DELETE FROM workspaces WHERE id = ?1", params![id])? == 0 {
@@ -1028,6 +1032,22 @@ impl TrafficStorage {
         let db=self.lock_db().map_err(WorkspaceError::Other)?;
         if !db.prepare("SELECT 1 FROM workspaces WHERE id=?1")?.exists(params![workspace])? {return Err(WorkspaceError::NotFound);}
         db.execute("INSERT OR REPLACE INTO flow_documents(workspace_id,data) VALUES(?1,?2)",params![workspace,data])?;Ok(())
+    }
+    /// The AI agents' engagement document (application model, test plan, reports) of a workspace.
+    pub fn get_agent_document(&self, workspace: &str) -> Result<Option<String>, WorkspaceError> {
+        let db = self.lock_db().map_err(WorkspaceError::Other)?;
+        if !db.prepare("SELECT 1 FROM workspaces WHERE id=?1")?.exists(params![workspace])? {
+            return Err(WorkspaceError::NotFound);
+        }
+        Ok(db.query_row("SELECT data FROM agent_documents WHERE workspace_id=?1", params![workspace], |r| r.get(0)).optional()?)
+    }
+    pub fn put_agent_document(&self, workspace: &str, data: &str) -> Result<(), WorkspaceError> {
+        let db = self.lock_db().map_err(WorkspaceError::Other)?;
+        if !db.prepare("SELECT 1 FROM workspaces WHERE id=?1")?.exists(params![workspace])? {
+            return Err(WorkspaceError::NotFound);
+        }
+        db.execute("INSERT OR REPLACE INTO agent_documents(workspace_id,data) VALUES(?1,?2)", params![workspace, data])?;
+        Ok(())
     }
     pub fn put_flow_run(&self, workspace:&str,id:&str,data:&serde_json::Value)->Result<(),WorkspaceError>{
         let db=self.lock_db().map_err(WorkspaceError::Other)?;

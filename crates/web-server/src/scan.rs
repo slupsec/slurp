@@ -48,7 +48,7 @@ fn script_urls(value: &Value) -> bool {
         })
     })
 }
-fn check_id(value: &Value) -> bool {
+pub(crate) fn check_id(value: &Value) -> bool {
     matches!(
         value.as_str(),
         Some(

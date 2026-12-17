@@ -85,3 +85,38 @@ describe("AI provider settings", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Cannot reach Local LLM. Is the server running and the URL right?"));
   });
 });
+
+describe("AI agent models", () => {
+  it("lets each agent use its own provider and model", async () => {
+    const withAgents = {
+      default: "openai",
+      providers: [
+        provider("openai", "ChatGPT (OpenAI)", { has_key: true, model: "gpt-chat", configured: true }),
+        provider("local", "Local LLM", { model: "llama" }),
+      ],
+      agents: [
+        { id: "recon", name: "Recon", provider: null, model: null },
+        { id: "planner", name: "Planner", provider: null, model: null },
+        { id: "reporter", name: "Report writer", provider: null, model: null },
+      ],
+    };
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== "PUT") return reply(200, withAgents);
+      const body = JSON.parse(String(init.body));
+      return reply(200, {
+        ...withAgents,
+        agents: withAgents.agents.map((a) => (a.id === "recon" ? { ...a, ...body } : a)),
+      });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    render(<AiSettings />);
+    const group = await screen.findByRole("group", { name: "AI agent models" });
+    expect(within(group).getByText(/ChatGPT \(OpenAI\) · gpt-chat/)).toBeTruthy();
+    fireEvent.change(within(group).getByLabelText("Recon provider"), { target: { value: "local" } });
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Recon uses Local LLM"));
+    const [url, init] = fetcher.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url).toMatch(/\/api\/settings\/ai-agents\/recon$/);
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(String(init.body))).toEqual({ provider: "local", model: null });
+  });
+});

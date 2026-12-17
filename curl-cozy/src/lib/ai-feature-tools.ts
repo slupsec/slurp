@@ -7,6 +7,7 @@
 // - Credentials are shown to the model only when redaction is off, and a redacted placeholder the
 //   model echoes back never replaces the real value.
 import type { HttpRequest } from "@/lib/traffic";
+import { AGENT_TOOLS, approveFromChat, runAgentTool } from "./ai-agent-tools";
 import {
   HEADER_NAME,
   HIDDEN_VALUE,
@@ -121,7 +122,14 @@ export type FeatureAccess = {
 
 /** Something the user has to approve on a card before it runs. */
 export type PendingAction = {
-  kind: "start_intruder" | "start_flow" | "start_matrix" | "forward_held" | "drop_held" | "delete";
+  kind:
+    | "start_intruder"
+    | "start_flow"
+    | "start_matrix"
+    | "forward_held"
+    | "drop_held"
+    | "delete"
+    | "approve_agent";
   title: string;
   label: string;
   detail: string;
@@ -144,6 +152,7 @@ const requestFields = {
 };
 
 export const FEATURE_TOOLS: AiTool[] = [
+  ...AGENT_TOOLS,
   {
     name: "get_intruder",
     description:
@@ -1482,6 +1491,8 @@ export async function runApprovedAction(
   const f = context.features ?? {};
   const p = action.payload;
   switch (action.kind) {
+    case "approve_agent":
+      return approveFromChat(p);
     case "start_intruder":
       if (!f.intruder) throw Error("Intruder is not available.");
       await f.intruder.start();
@@ -1607,7 +1618,7 @@ export async function runFeatureTool(
       case "propose_delete":
         return proposeDelete(context, args);
       default:
-        return undefined;
+        return await runAgentTool(name, args, context);
     }
   } catch (error) {
     return { result: { error: error instanceof Error ? error.message : "The tool failed." } };

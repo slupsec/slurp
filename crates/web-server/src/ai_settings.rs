@@ -69,6 +69,55 @@ pub struct AiSettings {
     pub default: Option<String>,
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderConfig>,
+    /// Provider, model and extra instructions per AI agent; unset uses the default provider.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, AgentModel>,
+    /// Agents the tester defined, by id (`custom-…`); their model and instructions are in `agents`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_agents: BTreeMap<String, CustomAgent>,
+}
+
+/// A tester-defined agent: what it reads and what it produces.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct CustomAgent {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// `model`, `plan`, `testcase` or `finding`.
+    pub input: String,
+    /// `markdown`, `testcases` or `payloads`.
+    pub output: String,
+}
+
+pub const CUSTOM_INPUTS: &[&str] = &["model", "plan", "testcase", "finding"];
+pub const CUSTOM_OUTPUTS: &[&str] = &["markdown", "testcases", "payloads"];
+const MAX_CUSTOM_AGENTS: usize = 30;
+const MAX_INSTRUCTIONS: usize = 8000;
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct AgentModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The tester's instructions, added to the agent's own prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+/// The AI agents whose provider and model can be chosen separately.
+pub const AGENTS: &[(&str, &str)] = &[("recon", "Recon"), ("planner", "Planner"), ("verifier", "Verifier"), ("payloads", "Payload analyst"), ("reporter", "Report writer")];
+
+/// Everything needed to call a provider for one agent.
+pub struct Resolved {
+    pub kind: Kind,
+    pub base: String,
+    pub key: Option<String>,
+    pub model: String,
+    pub provider_id: &'static str,
+    pub provider_name: &'static str,
+    /// The tester's instructions for this agent, if any.
+    pub instructions: Option<String>,
 }
 
 /// The settings file and its in-memory copy.
@@ -129,6 +178,38 @@ impl AiStore {
         let base = config.base_url.unwrap_or_else(|| provider.base_url.to_string());
         Ok((provider, base, config.api_key, config.model))
     }
+
+    /// The provider and model an agent uses: its own choice, else the default provider.
+    /// A tester-defined agent.
+    pub fn custom_agent(&self, id: &str) -> Option<CustomAgent> {
+        self.snapshot().custom_agents.get(id).cloned()
+    }
+
+    /// Every agent as the UI and AI Chat list them.
+    pub fn agent_list(&self) -> Vec<Value> {
+        agent_list(&self.snapshot())
+    }
+
+    pub fn resolve_agent(&self, agent: &str) -> Result<Resolved, Failure> {
+        let settings = self.snapshot();
+        if !AGENTS.iter().any(|(id, _)| *id == agent) && !settings.custom_agents.contains_key(agent) {
+            return Err(fail(StatusCode::NOT_FOUND, format!("Unknown AI agent {agent}")));
+        }
+        let choice = settings.agents.get(agent).cloned().unwrap_or_default();
+        let id = choice
+            .provider
+            .or(settings.default)
+            .ok_or_else(|| fail(StatusCode::PRECONDITION_FAILED, "Choose a default AI provider in Settings → AI first"))?;
+        let (provider, base, key, model) = self.resolve(&id)?;
+        if provider.key_required && key.is_none() {
+            return Err(fail(StatusCode::PRECONDITION_FAILED, format!("Add an API key for {} in Settings → AI", provider.name)));
+        }
+        let model = choice
+            .model
+            .or(model)
+            .ok_or_else(|| fail(StatusCode::PRECONDITION_FAILED, format!("Choose a model for {} in Settings → AI", provider.name)))?;
+        Ok(Resolved { kind: provider.kind, base, key, model, provider_id: provider.id, provider_name: provider.name, instructions: choice.instructions })
+    }
 }
 
 fn key_hint(key: &str) -> String {
@@ -176,7 +257,183 @@ fn describe(settings: &AiSettings) -> Value {
             })
         })
         .collect();
-    json!({ "default": settings.default, "providers": providers })
+    let agents = agent_list(settings);
+    json!({ "default": settings.default, "providers": providers, "agents": agents })
+}
+
+fn agent_list(settings: &AiSettings) -> Vec<Value> {
+    let entry = |id: &str, choice: AgentModel| json!({ "id": id, "provider": choice.provider, "model": choice.model, "instructions": choice.instructions.unwrap_or_default() });
+    let mut list: Vec<Value> = AGENTS
+        .iter()
+        .map(|(id, name)| {
+            let mut agent = entry(id, settings.agents.get(*id).cloned().unwrap_or_default());
+            agent["name"] = json!(name);
+            agent["builtin"] = json!(true);
+            agent
+        })
+        .collect();
+    for (id, custom) in &settings.custom_agents {
+        let mut agent = entry(id, settings.agents.get(id).cloned().unwrap_or_default());
+        agent["name"] = json!(custom.name);
+        agent["builtin"] = json!(false);
+        agent["description"] = json!(custom.description);
+        agent["input"] = json!(custom.input);
+        agent["output"] = json!(custom.output);
+        list.push(agent);
+    }
+    list
+}
+
+/// The body of `POST` and `PUT /api/settings/ai-agents[/:agent]`. Name, description, input and
+/// output only apply to tester-defined agents.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUpdate {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    input: Option<String>,
+    #[serde(default)]
+    output: Option<String>,
+}
+
+fn valid_text(value: &str, max: usize, what: &str) -> Result<String, Failure> {
+    let value = value.trim();
+    if value.chars().count() > max || value.chars().any(|c| c.is_control() && c != '\n' && c != '\t' && c != '\r') {
+        return Err(fail(StatusCode::BAD_REQUEST, format!("{what} must be text of at most {max} characters")));
+    }
+    Ok(value.to_string())
+}
+
+fn agent_model(update: &AgentUpdate) -> Result<AgentModel, Failure> {
+    let provider = match update.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(id) => Some(provider(id)?.id.to_string()),
+        None => None,
+    };
+    let model = match update.model.as_deref() {
+        Some(m) => Some(valid_model(m)?).filter(|m| !m.is_empty()),
+        None => None,
+    };
+    let instructions = match update.instructions.as_deref() {
+        Some(text) => Some(valid_text(text, MAX_INSTRUCTIONS, "Instructions")?).filter(|t| !t.is_empty()),
+        None => None,
+    };
+    Ok(AgentModel { provider, model, instructions })
+}
+
+fn apply_custom(current: Option<CustomAgent>, update: &AgentUpdate) -> Result<CustomAgent, Failure> {
+    let mut agent = current.unwrap_or_default();
+    if let Some(name) = &update.name {
+        agent.name = valid_text(name, 60, "The name")?;
+    }
+    if let Some(description) = &update.description {
+        agent.description = valid_text(description, 300, "The description")?;
+    }
+    if let Some(input) = &update.input {
+        agent.input = input.clone();
+    }
+    if let Some(output) = &update.output {
+        agent.output = output.clone();
+    }
+    if agent.name.is_empty() || agent.name.contains('\n') {
+        return Err(fail(StatusCode::BAD_REQUEST, "Give the agent a name"));
+    }
+    if AGENTS.iter().any(|(_, name)| name.eq_ignore_ascii_case(&agent.name)) {
+        return Err(fail(StatusCode::BAD_REQUEST, "That name belongs to a built-in agent"));
+    }
+    if !CUSTOM_INPUTS.contains(&agent.input.as_str()) {
+        return Err(fail(StatusCode::BAD_REQUEST, "Input is model, plan, testcase or finding"));
+    }
+    if !CUSTOM_OUTPUTS.contains(&agent.output.as_str()) {
+        return Err(fail(StatusCode::BAD_REQUEST, "Output is markdown, testcases or payloads"));
+    }
+    if agent.output == "payloads" && !matches!(agent.input.as_str(), "testcase" | "finding") {
+        return Err(fail(StatusCode::BAD_REQUEST, "Payload agents read one testcase or one finding"));
+    }
+    Ok(agent)
+}
+
+fn store_choice(settings: &mut AiSettings, id: &str, choice: AgentModel) {
+    if choice == AgentModel::default() {
+        settings.agents.remove(id);
+    } else {
+        settings.agents.insert(id.to_string(), choice);
+    }
+}
+
+/// `POST /api/settings/ai-agents`: define a new agent.
+pub async fn create_agent(Extension(store): Extension<AiStore>, Json(update): Json<AgentUpdate>) -> ApiResult {
+    let mut settings = store.snapshot();
+    if settings.custom_agents.len() >= MAX_CUSTOM_AGENTS {
+        return Err(fail(StatusCode::BAD_REQUEST, format!("At most {MAX_CUSTOM_AGENTS} custom agents")));
+    }
+    let agent = apply_custom(None, &update)?;
+    let choice = agent_model(&update)?;
+    if choice.instructions.is_none() {
+        return Err(fail(StatusCode::BAD_REQUEST, "Tell the agent what to do in its instructions"));
+    }
+    if settings.custom_agents.values().any(|a| a.name.eq_ignore_ascii_case(&agent.name)) {
+        return Err(fail(StatusCode::CONFLICT, "Another agent already has that name"));
+    }
+    let id = format!("custom-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    settings.custom_agents.insert(id.clone(), agent);
+    store_choice(&mut settings, &id, choice);
+    store.save(settings.clone())?;
+    let mut view = describe(&settings);
+    view["created"] = json!(id);
+    Ok(Json(view))
+}
+
+/// `PUT /api/settings/ai-agents/:agent` with `{provider, model, instructions}` (and, for a custom
+/// agent, `name`, `description`, `input`, `output`). Empty values use the defaults.
+pub async fn update_agent(Extension(store): Extension<AiStore>, Path(agent): Path<String>, Json(update): Json<AgentUpdate>) -> ApiResult {
+    let mut settings = store.snapshot();
+    let builtin = AGENTS.iter().any(|(id, _)| *id == agent);
+    if !builtin && !settings.custom_agents.contains_key(&agent) {
+        return Err(fail(StatusCode::NOT_FOUND, format!("Unknown AI agent {agent}")));
+    }
+    let mut choice = agent_model(&update)?;
+    if update.instructions.is_none() {
+        // Keep what the agent had when only the model changes.
+        choice.instructions = settings.agents.get(&agent).and_then(|c| c.instructions.clone());
+    }
+    if builtin {
+        if update.name.is_some() || update.input.is_some() || update.output.is_some() || update.description.is_some() {
+            return Err(fail(StatusCode::BAD_REQUEST, "Built-in agents keep their name, input and output"));
+        }
+    } else {
+        let next = apply_custom(settings.custom_agents.get(&agent).cloned(), &update)?;
+        if settings.custom_agents.iter().any(|(id, a)| *id != agent && a.name.eq_ignore_ascii_case(&next.name)) {
+            return Err(fail(StatusCode::CONFLICT, "Another agent already has that name"));
+        }
+        if choice.instructions.is_none() {
+            return Err(fail(StatusCode::BAD_REQUEST, "Tell the agent what to do in its instructions"));
+        }
+        settings.custom_agents.insert(agent.clone(), next);
+    }
+    store_choice(&mut settings, &agent, choice);
+    store.save(settings.clone())?;
+    Ok(Json(describe(&settings)))
+}
+
+/// `DELETE /api/settings/ai-agents/:agent`: delete a custom agent, or reset a built-in one.
+pub async fn delete_agent(Extension(store): Extension<AiStore>, Path(agent): Path<String>) -> ApiResult {
+    let mut settings = store.snapshot();
+    let builtin = AGENTS.iter().any(|(id, _)| *id == agent);
+    if !builtin && settings.custom_agents.remove(&agent).is_none() {
+        return Err(fail(StatusCode::NOT_FOUND, format!("Unknown AI agent {agent}")));
+    }
+    settings.agents.remove(&agent);
+    store.save(settings.clone())?;
+    Ok(Json(describe(&settings)))
 }
 
 /// `GET /api/settings/ai`
@@ -393,7 +650,7 @@ fn anthropic_body(model: &str, system: &str, messages: &[Message], tools: &[Tool
             _ => turns.push(json!({ "role": role, "content": blocks })),
         }
     }
-    let mut body = json!({ "model": model, "max_tokens": 4096, "system": system, "messages": turns });
+    let mut body = json!({ "model": model, "max_tokens": 8192, "system": system, "messages": turns });
     if !tools.is_empty() {
         body["tools"] = tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.parameters })).collect();
     }
@@ -629,6 +886,40 @@ mod tests {
         settings.providers.insert(id.into(), ProviderConfig { api_key: key.map(str::to_string), model: model.map(str::to_string), base_url: Some(base) });
         store.save(settings).unwrap();
         store
+    }
+
+    #[tokio::test]
+    async fn agents_can_be_customized_added_and_deleted() {
+        let store = AiStore::memory();
+        let ext = || Extension(store.clone());
+        let body = |v: Value| Json(serde_json::from_value::<AgentUpdate>(v).unwrap());
+        // Built-in: model and instructions, but not its name or input.
+        update_agent(ext(), Path("planner".into()), body(json!({"instructions": "  Focus on GraphQL.  "}))).await.unwrap();
+        update_agent(ext(), Path("planner".into()), body(json!({"model": "big"}))).await.unwrap();
+        let planner = store.snapshot().agents["planner"].clone();
+        assert_eq!((planner.model.as_deref(), planner.instructions.as_deref()), (Some("big"), Some("Focus on GraphQL.")));
+        assert!(update_agent(ext(), Path("planner".into()), body(json!({"name": "X"}))).await.is_err());
+        // Custom agents need a name, instructions, and a valid input/output pair.
+        assert!(create_agent(ext(), body(json!({"name": "Hunter", "input": "model", "output": "markdown"}))).await.is_err());
+        assert!(create_agent(ext(), body(json!({"name": "Hunter", "input": "model", "output": "payloads", "instructions": "x"}))).await.is_err());
+        assert!(create_agent(ext(), body(json!({"name": "Planner", "input": "model", "output": "markdown", "instructions": "x"}))).await.is_err());
+        let view = create_agent(ext(), body(json!({"name": "Logic hunter", "description": "Business logic", "input": "plan", "output": "testcases", "instructions": "Find logic bugs"}))).await.unwrap().0;
+        let id = view["created"].as_str().unwrap().to_string();
+        assert!(id.starts_with("custom-"));
+        let listed = view["agents"].as_array().unwrap().iter().find(|a| a["id"] == id.as_str()).unwrap().clone();
+        assert_eq!((listed["name"].as_str(), listed["builtin"].as_bool(), listed["instructions"].as_str()), (Some("Logic hunter"), Some(false), Some("Find logic bugs")));
+        assert!(create_agent(ext(), body(json!({"name": "logic HUNTER", "input": "model", "output": "markdown", "instructions": "x"}))).await.is_err());
+        update_agent(ext(), Path(id.clone()), body(json!({"input": "finding", "output": "payloads"}))).await.unwrap();
+        assert_eq!(store.custom_agent(&id).unwrap().output, "payloads");
+        assert_eq!(store.snapshot().agents[&id].instructions.as_deref(), Some("Find logic bugs"));
+        assert!(update_agent(ext(), Path(id.clone()), body(json!({"instructions": ""}))).await.is_err());
+        // Delete removes a custom agent and resets a built-in one.
+        delete_agent(ext(), Path(id.clone())).await.unwrap();
+        assert!(store.custom_agent(&id).is_none() && !store.snapshot().agents.contains_key(&id));
+        delete_agent(ext(), Path("planner".into())).await.unwrap();
+        assert!(!store.snapshot().agents.contains_key("planner"));
+        assert!(delete_agent(ext(), Path("nope".into())).await.is_err());
+        assert!(store.resolve_agent("nope").is_err());
     }
 
     /// A fake of all three APIs that checks the auth header each provider expects.

@@ -121,6 +121,17 @@ impl Collector {
         probes.insert(id, probe.clone());
         Ok(probe)
     }
+    pub(crate) fn available(&self) -> bool {
+        self.0.base.is_some()
+    }
+    /// A new probe for the AI agents: its id and callback URL.
+    pub(crate) fn issue_url(&self) -> Result<(String, String), &'static str> {
+        self.issue().map(|p| (p.id, p.url))
+    }
+    /// Callbacks a probe received, as `protocol from peer` lines.
+    pub(crate) fn callbacks(&self, id: &str) -> Vec<String> {
+        self.poll(id).map(|p| p.events.iter().map(|e| format!("{} from {}", e.protocol, e.peer)).collect()).unwrap_or_default()
+    }
     fn poll(&self, id: &str) -> Option<Probe> {
         self.0
             .probes

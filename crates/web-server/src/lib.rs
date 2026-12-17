@@ -11,7 +11,7 @@ pub mod ai_settings;
 pub mod ai_chats;
 mod scan_protocol;
 mod scan_dependencies;
-mod oast;
+pub(crate) mod oast;
 pub mod auto_audit;
 mod forbidden_audit;
 mod crlf_audit;
@@ -38,6 +38,7 @@ pub mod reverse_settings;
 pub mod capture_client;
 pub mod origin;
 pub mod race_sender;
+pub mod agents;
 pub mod replay;
 pub mod http_sender;
 mod http_target;
@@ -137,6 +138,12 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         )
         .route("/api/workspaces/:id/activate", post(api::activate_workspace))
         .route("/api/ai/chat", post(ai_settings::chat_endpoint))
+        .route("/api/settings/ai-agents", post(ai_settings::create_agent))
+        .route("/api/settings/ai-agents/:agent", put(ai_settings::update_agent).delete(ai_settings::delete_agent))
+        .route("/api/workspaces/:id/agents", get(agents::get_state).put(agents::put_document))
+        .route("/api/workspaces/:id/agents/run", post(agents::run))
+        .route("/api/workspaces/:id/agents/cancel", post(agents::cancel))
+        .route("/api/workspaces/:id/agents/approve", post(agents::approve))
         .route("/api/ai/chats", get(ai_chats::list))
         .route("/api/ai/chats/:id", get(ai_chats::get).put(ai_chats::put).delete(ai_chats::delete))
         .route("/api/settings/ai", get(ai_settings::get))
@@ -191,6 +198,7 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         .layer(Extension(browser_control::BrowserControl::default()))
         .layer(Extension(ai_settings::AiStore::load_default()))
         .layer(Extension(ai_chats::ChatStore::load_default()))
+        .layer(Extension(agents::AgentJobs::default()))
         .with_state(storage);
 
     info!("🌐 Web server listening on http://{}", listener.local_addr()?);
