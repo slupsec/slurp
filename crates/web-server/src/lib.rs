@@ -37,6 +37,7 @@ pub mod trust_settings;
 pub mod reverse_settings;
 pub mod capture_client;
 pub mod origin;
+pub mod race_sender;
 pub mod replay;
 pub mod http_sender;
 mod http_target;
@@ -101,6 +102,7 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         .route("/api/websockets/:id/frames", get(websocket::frames))
         .route("/api/replay/websocket", get(websocket_replay::handler))
         .route("/api/replay/send", post(http_sender::send))
+        .route("/api/replay/send-group", post(race_sender::send_group))
         .route("/api/settings/proxy/interfaces", get(proxy_settings::interfaces))
         .route("/api/settings/proxy", get(proxy_settings::get).put(proxy_settings::update))
         // REST endpoints

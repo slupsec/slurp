@@ -615,6 +615,7 @@ mod tests {
             .route("/api/workspaces", get(web_server::api::list_workspaces))
             .route("/api/traffic/:id", get(web_server::api::get_traffic))
             .route("/api/replay/send", post(web_server::http_sender::send))
+            .route("/api/replay/send-group", post(web_server::race_sender::send_group))
             .route(
                 "/api/workspaces/:id/scan-runs/:run",
                 put(web_server::scan::put_run).get(web_server::scan::get_run),

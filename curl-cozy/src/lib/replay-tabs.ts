@@ -6,6 +6,8 @@ export interface StoredTab {
   id: number;
   name: string;
   customName?: boolean;
+  /** Member of the Replay send group (sent together for race-condition tests). */
+  group?: boolean;
   afterResponse?: string;
   wsKind?: "text" | "binary";
   request: { method: string; url: string; headers: Record<string, string>; body: string };
@@ -61,6 +63,7 @@ export function normalizeStoredTabs(doc: unknown): StoredTab[] {
       ...(item["wsKind"] === "binary" && {wsKind:"binary" as const}),
       ...(typeof item['afterResponse']==='string' && {afterResponse:item['afterResponse'].slice(0,32000)}),
       ...(item['customName'] === true && { customName: true }),
+      ...(item['group'] === true && { group: true }),
       request: {
         method: methods.includes(method) ? method : 'GET',
         url: typeof url === 'string' ? url.slice(0, MAX_URL) : '',
@@ -81,6 +84,7 @@ interface TabLike {
   id: number;
   name: string;
   customName?: boolean | undefined;
+  group?: boolean | undefined;
   afterResponse?: string;
   wsKind?: "text" | "binary";
   request: StoredTab['request'];
@@ -95,6 +99,7 @@ export function serializeTabs(tabs: TabLike[], active: number, variables: Replay
       ...(t.wsKind && {wsKind:t.wsKind}),
       ...(t.afterResponse && {afterResponse:t.afterResponse.slice(0,32000)}),
       ...(t.customName && { customName: true }),
+      ...(t.group && { group: true }),
       request: { method: t.request.method, url: t.request.url, headers: t.request.headers, body: t.request.body },
     })),
     active,

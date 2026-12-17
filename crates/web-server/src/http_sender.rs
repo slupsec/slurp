@@ -18,7 +18,7 @@ pub(crate) fn validate(data: &Value) -> Result<(reqwest::Url, u64), String> {
         .ok_or("Timeout must be between 1000 and 30000 ms")?;
     Ok((url, timeout))
 }
-fn allowed_header(name: &str) -> bool {
+pub(crate) fn allowed_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ![
         "host",
