@@ -8,6 +8,7 @@ const agentsApi = vi.hoisted(() => ({
   fetchAgents: vi.fn(),
   saveAgents: vi.fn(),
   runAgents: vi.fn(),
+  runWorkflow: vi.fn(),
   cancelAgents: vi.fn(),
   approveAgents: vi.fn(),
   fetchAgentDefinitions: vi.fn(),
@@ -48,9 +49,23 @@ vi.mock("@/lib/traffic", () => ({
 }));
 
 import { AgentsView } from "@/components/agents";
-import { reportText } from "@/lib/agents-api";
+import { WORKFLOW_TEMPLATE, reportText } from "@/lib/agents-api";
 
 const agent = { provider: "anthropic", providerName: "Claude (Anthropic)", model: "claude-test" };
+const builtIns = [
+  ["recon", "Recon"],
+  ["planner", "Planner"],
+  ["verifier", "Verifier"],
+  ["payloads", "Payload analyst"],
+  ["reporter", "Report writer"],
+].map(([id, name]) => ({
+  id: id!,
+  name: name!,
+  builtin: true,
+  provider: null,
+  model: null,
+  instructions: "",
+}));
 const report: AgentReport = {
   id: "run-1:f1",
   runId: "run-1",
@@ -82,6 +97,8 @@ function state(
       verifications: [],
       payloads: [],
       outputs: [],
+      workflow: structuredClone(WORKFLOW_TEMPLATE),
+      stepStatus: {},
       model: {
         generatedAt: "2026-12-17T00:00:00Z",
         agent,
@@ -176,11 +193,6 @@ describe("AI Agents", () => {
     }));
     render(<AgentsView />);
     expect(await screen.findByText("IDOR on orders")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "1 testcases · 0 done · " + new Date("2026-12-17T00:00:00Z").toLocaleString(),
-      ),
-    ).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Status of TC-001"), {
       target: { value: "vulnerable" },
     });
@@ -194,27 +206,99 @@ describe("AI Agents", () => {
     expect(screen.getByRole("button", { name: "Open sample in Replay" })).toBeTruthy();
   });
 
-  it("starts the pipeline, shows progress and stops it", async () => {
-    agentsApi.fetchAgents.mockResolvedValue(state({ plan: null, model: null }));
+  it("runs the workflow, shows progress and stops it", async () => {
+    agentsApi.fetchAgents.mockResolvedValue(
+      state({
+        plan: null,
+        model: null,
+        stepStatus: { "s-plan": { status: "running", message: "", at: "" } },
+      }),
+    );
+    agentsApi.fetchAgentDefinitions.mockResolvedValue(builtIns);
     const job = {
       id: "j1",
-      stage: "pipeline" as const,
+      stage: "workflow" as const,
       status: "running" as const,
       startedAt: "2026-12-17T00:00:00Z",
-      log: [{ at: "2026-12-17T00:00:00Z", text: "Recon: reading captured traffic" }],
+      log: [{ at: "2026-12-17T00:00:00Z", text: "[1/4] Recon › Map the application" }],
     };
-    agentsApi.runAgents.mockResolvedValue({ job });
+    agentsApi.runWorkflow.mockResolvedValue({ job });
     agentsApi.cancelAgents.mockResolvedValue({ job: { ...job, status: "cancelled" } });
     render(<AgentsView />);
     expect(await screen.findByText(/No test plan yet/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Plan tests/ })).toHaveProperty("disabled", true);
-    fireEvent.click(screen.getByRole("button", { name: /Recon \+ Plan/ }));
-    await waitFor(() => expect(agentsApi.runAgents).toHaveBeenCalledWith("w1", "pipeline", []));
+    fireEvent.click(screen.getByRole("button", { name: /Run workflow/ }));
+    await waitFor(() => expect(agentsApi.runWorkflow).toHaveBeenCalledWith("w1", {}));
     const activity = await screen.findByRole("region", { name: "Agent activity" });
-    expect(within(activity).getByText("Recon: reading captured traffic")).toBeTruthy();
+    expect(within(activity).getByText("[1/4] Recon › Map the application")).toBeTruthy();
+    const plan = screen.getByRole("listitem", { name: "Step Write the test plan" });
+    expect(within(plan).getByText("Running")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Add phase/ })).toHaveProperty("disabled", true);
     fireEvent.click(within(activity).getByRole("button", { name: /Stop/ }));
     await waitFor(() => expect(agentsApi.cancelAgents).toHaveBeenCalledWith("w1"));
     expect(await within(activity).findByText("Stopped")).toBeTruthy();
+  });
+
+  it("lets the tester build phases and steps with any agent", async () => {
+    const custom = {
+      id: "custom-9",
+      name: "Logic hunter",
+      builtin: false,
+      provider: null,
+      model: null,
+      instructions: "x",
+      input: "finding" as const,
+      output: "markdown" as const,
+    };
+    const current = state({ workflow: { phases: [] } });
+    agentsApi.fetchAgents.mockResolvedValue(current);
+    agentsApi.fetchAgentDefinitions.mockResolvedValue([...builtIns, custom]);
+    let saved = current.document.workflow;
+    agentsApi.saveAgents.mockImplementation(
+      async (_w: string, patch: { workflow: typeof saved }) => {
+        saved = patch.workflow;
+        return { ...current, document: { ...current.document, ...patch } };
+      },
+    );
+    agentsApi.runWorkflow.mockResolvedValue({
+      job: { id: "j9", stage: "workflow", status: "running", startedAt: "", log: [] },
+    });
+    render(<AgentsView />);
+    expect(await screen.findByText(/No phases/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Add phase/ }));
+    await waitFor(() => expect(saved.phases).toHaveLength(1));
+    const phase = await screen.findByRole("listitem", { name: "Phase Phase 1" });
+    fireEvent.blur(within(phase).getByLabelText("Name of phase 1"), {
+      target: { value: "Business logic" },
+    });
+    await waitFor(() => expect(saved.phases[0]!.name).toBe("Business logic"));
+    fireEvent.click(
+      within(screen.getByRole("listitem", { name: "Phase Business logic" })).getByRole("button", {
+        name: /Add step/,
+      }),
+    );
+    await waitFor(() => expect(saved.phases[0]!.steps).toHaveLength(1));
+    expect(saved.phases[0]!.steps[0]!).toMatchObject({ agent: "recon", target: { kind: "none" } });
+
+    fireEvent.change(await screen.findByLabelText("Agent for Step 1"), {
+      target: { value: "custom-9" },
+    });
+    await waitFor(() =>
+      expect(saved.phases[0]!.steps[0]!).toMatchObject({
+        agent: "custom-9",
+        target: { kind: "findings", limit: 5, skipDone: true },
+      }),
+    );
+    const step = await screen.findByRole("listitem", { name: "Step Step 1" });
+    expect(within(step).getByText("One scan finding → Markdown note")).toBeTruthy();
+    fireEvent.click(
+      within(within(step).getByRole("group", { name: "Status" })).getByRole("button", {
+        name: "verified",
+      }),
+    );
+    await waitFor(() => expect(saved.phases[0]!.steps[0]!.target.status).toEqual(["verified"]));
+    fireEvent.click(within(step).getByRole("button", { name: "Run step Step 1" }));
+    const stepId = saved.phases[0]!.steps[0]!.id;
+    await waitFor(() => expect(agentsApi.runWorkflow).toHaveBeenCalledWith("w1", { step: stepId }));
   });
 
   it("writes reports for chosen findings and shows HackerOne fields", async () => {

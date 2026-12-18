@@ -214,6 +214,7 @@ fn empty_document() -> Value {
     json!({
         "version": 1, "notes": "", "hosts": [], "autoApprove": "never",
         "model": null, "plan": null, "reports": [], "verifications": [], "payloads": [], "outputs": [],
+        "workflow": workflow::template(), "stepStatus": {},
     })
 }
 
@@ -287,14 +288,18 @@ fn subset_of(patch: &Value, current: &Value) -> bool {
 pub async fn put_document(
     State(storage): State<Arc<TrafficStorage>>,
     Extension(jobs): Extension<AgentJobs>,
+    Extension(ai): Extension<AiStore>,
     Path(workspace): Path<String>,
     Json(patch): Json<Value>,
 ) -> Result<Json<Value>, Error> {
     let bad = |m: &str| fail(StatusCode::BAD_REQUEST, m);
     let patch = patch.as_object().ok_or_else(|| bad("Send an object"))?;
-    const EDITABLE: &[&str] = &["notes", "hosts", "autoApprove", "plan", "reports", "verifications", "payloads", "outputs"];
+    const EDITABLE: &[&str] = &["notes", "hosts", "autoApprove", "plan", "reports", "verifications", "payloads", "outputs", "workflow"];
     if patch.keys().any(|k| !EDITABLE.contains(&k.as_str())) {
-        return Err(bad("Only notes, hosts, autoApprove, plan, reports, verifications, payloads and outputs can be changed"));
+        return Err(bad("Only notes, hosts, autoApprove, plan, reports, verifications, payloads, outputs and workflow can be changed"));
+    }
+    if let Some(flow) = patch.get("workflow") {
+        workflow::validate(flow, &ai.custom_agents()).map_err(|e| bad(&e))?;
     }
     if patch.get("notes").is_some_and(|n| !text(n, 20_000)) {
         return Err(bad("Notes are text of at most 20,000 characters"));
@@ -321,7 +326,7 @@ pub async fn put_document(
             return Err(bad("The reports are invalid"));
         }
     }
-    let writes_results = ["plan", "reports", "verifications", "payloads", "outputs"].iter().any(|k| patch.contains_key(*k));
+    let writes_results = ["plan", "reports", "verifications", "payloads", "outputs", "workflow"].iter().any(|k| patch.contains_key(*k));
     if jobs.running(&workspace) && writes_results {
         return Err(fail(StatusCode::CONFLICT, "An agent is still working. Wait for it or stop it first"));
     }
@@ -366,6 +371,11 @@ pub struct RunRequest {
     /// The custom agent to run, for stage `custom`.
     #[serde(default)]
     agent: Option<String>,
+    /// For stage `workflow`: run only this phase, or only this step.
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    step: Option<String>,
 }
 
 /// `POST /api/workspaces/:id/agents/run`
@@ -385,24 +395,32 @@ pub async fn run(
     } else {
         None
     };
-    let custom_id = custom.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
-    let custom_ids = [custom_id.as_str()];
-    let agents: &[&str] = match request.stage.as_str() {
-        "custom" => &custom_ids,
-        "recon" => &["recon"],
-        "plan" => &["planner"],
-        "pipeline" => &["recon", "planner"],
-        "report" => &["reporter"],
-        "verify" => &["verifier"],
-        "payloads" => &["payloads"],
-        _ => return Err(fail(StatusCode::BAD_REQUEST, "Stage is recon, plan, pipeline, report, verify, payloads or custom")),
+    let document = load(&storage, &workspace).map_err(storage_error)?;
+    let customs = ai.custom_agents();
+    let mut steps = vec![];
+    let agents: Vec<String> = match request.stage.as_str() {
+        "custom" => vec![custom.as_ref().map(|(id, _)| id.clone()).unwrap_or_default()],
+        "recon" => vec!["recon".into()],
+        "plan" => vec!["planner".into()],
+        "pipeline" => vec!["recon".into(), "planner".into()],
+        "report" => vec!["reporter".into()],
+        "verify" => vec!["verifier".into()],
+        "payloads" => vec!["payloads".into()],
+        "workflow" => {
+            workflow::validate(&document["workflow"], &customs).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+            steps = workflow::selected(&document["workflow"], request.phase.as_deref(), request.step.as_deref()).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+            let mut used: Vec<String> = steps.iter().filter_map(|(_, s)| s["agent"].as_str().map(str::to_string)).collect();
+            used.sort();
+            used.dedup();
+            used
+        }
+        _ => return Err(fail(StatusCode::BAD_REQUEST, "Stage is workflow, recon, plan, pipeline, report, verify, payloads or custom")),
     };
     // Fail now, not in the background, when a provider is not set up.
     let mut models: BTreeMap<String, Resolved> = BTreeMap::new();
-    for agent in agents {
-        models.insert(agent.to_string(), ai.resolve_agent(agent)?);
+    for agent in &agents {
+        models.insert(agent.clone(), ai.resolve_agent(agent)?);
     }
-    let document = load(&storage, &workspace).map_err(storage_error)?;
     if request.stage == "plan" && document["model"].is_null() {
         return Err(fail(StatusCode::PRECONDITION_FAILED, "Run the Recon agent first"));
     }
@@ -489,7 +507,7 @@ pub async fn run(
         all.insert(
             workspace.clone(),
             Job {
-                info: json!({ "id": id, "stage": request.stage, "status": "running", "startedAt": chrono::Utc::now().to_rfc3339(), "log": [] }),
+                info: json!({ "id": id, "stage": request.stage, "phase": request.phase, "step": request.step, "status": "running", "startedAt": chrono::Utc::now().to_rfc3339(), "log": [] }),
                 handle: None,
                 approval: None,
             },
@@ -516,6 +534,7 @@ pub async fn run(
             },
             "verify" => verifier::verify(&context, &models["verifier"], &request.findings[0]).await,
             "payloads" => payloads::analyse(&context, &models["payloads"], request.testcase.as_deref(), request.findings.first()).await,
+            "workflow" => workflow::run(&context, &models, &customs, steps).await,
             "custom" => {
                 let (id, definition) = custom.as_ref().expect("custom agent");
                 custom::run(&context, &models[id.as_str()], id, definition, request.testcase.as_deref(), request.findings.first()).await
@@ -609,6 +628,7 @@ pub(crate) fn host_allowed(hosts: &[String], scope: &proxy_core::intercept::Scop
 }
 
 mod custom;
+mod workflow;
 mod payloads;
 mod request_edit;
 mod verifier;

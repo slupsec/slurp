@@ -2,14 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   Bot,
-  ClipboardList,
   Copy,
   Download,
   FileText,
   Loader2,
   Pencil,
   Play,
-  Radar,
   Sparkles,
   Square,
   Trash2,
@@ -32,7 +30,10 @@ import {
   reportFileName,
   reportText,
   runAgents,
+  runWorkflow,
   saveAgents,
+  fetchAgentDefinitions,
+  type AgentDefinition,
   type AgentDocument,
   type AgentJob,
   type AgentLabel,
@@ -51,6 +52,7 @@ import { nextReplayTabId } from "@/lib/replay-tabs";
 import { ApprovalCard, FindingsPanel } from "./agents-verify";
 import { PayloadsPanel } from "./agents-payloads";
 import { CustomAgentsPanel } from "./agents-custom";
+import { WorkflowBoard } from "./agents-workflow";
 import {
   SEVERITY_CLASS,
   VERDICT_CLASS,
@@ -83,6 +85,7 @@ const STAGE_LABELS: Record<AgentJob["stage"], string> = {
   verify: "Verifier",
   payloads: "Payload analyst",
   custom: "Custom agent",
+  workflow: "Workflow",
 };
 
 export function AgentsView() {
@@ -106,6 +109,10 @@ function AgentsWorkspace({ workspace }: { workspace: string }) {
   /** Where the result of the custom agent started last shows up. */
   const customTab = useRef("custom");
   const running = isActive(state?.job);
+  const [agents, setAgents] = useState<AgentDefinition[]>([]);
+  useEffect(() => {
+    fetchAgentDefinitions().then(setAgents, (failure) => toast.error(message(failure)));
+  }, []);
 
   const load = useCallback(
     () =>
@@ -141,17 +148,17 @@ function AgentsWorkspace({ workspace }: { workspace: string }) {
         lastJob.current = key;
         if (job.status === "done") {
           toast.success(`${STAGE_LABELS[job.stage]}: ${job.message ?? "done"}`);
-          setTab(
-            {
-              report: "reports",
-              recon: "model",
-              plan: "plan",
-              pipeline: "plan",
-              verify: "findings",
-              payloads: "payloads",
-              custom: customTab.current,
-            }[job.stage],
-          );
+          const next = {
+            report: "reports",
+            recon: "model",
+            plan: "plan",
+            pipeline: "plan",
+            verify: "findings",
+            payloads: "payloads",
+            custom: customTab.current,
+            workflow: "",
+          }[job.stage];
+          if (next) setTab(next);
         } else if (job.status === "failed") toast.error(job.error ?? "The agent failed");
       });
     }, 1500);
@@ -170,6 +177,15 @@ function AgentsWorkspace({ workspace }: { workspace: string }) {
         : testcase
           ? runAgents(workspace, stage, findings, testcase)
           : runAgents(workspace, stage, findings));
+      lastJob.current = `${job.id}:${job.status}`;
+      setState((previous) => (previous ? { ...previous, job } : previous));
+    } catch (failure) {
+      toast.error(message(failure));
+    }
+  };
+  const startWorkflow = async (only: { phase?: string; step?: string }) => {
+    try {
+      const { job } = await runWorkflow(workspace, only);
       lastJob.current = `${job.id}:${job.status}`;
       setState((previous) => (previous ? { ...previous, job } : previous));
     } catch (failure) {
@@ -214,9 +230,6 @@ function AgentsWorkspace({ workspace }: { workspace: string }) {
       </div>
     );
   const { document } = state;
-  const planProgress = document.plan
-    ? document.plan.testcases.filter((t) => t.status !== "todo").length
-    : 0;
 
   return (
     <div className="h-full overflow-auto">
@@ -268,96 +281,16 @@ function AgentsWorkspace({ workspace }: { workspace: string }) {
           </label>
         </section>
 
-        <section aria-label="Pipeline" className="grid gap-3 md:grid-cols-3">
-          <StageCard
-            icon={<Radar className="size-4" />}
-            title="1. Recon"
-            detail={
-              document.model
-                ? `${document.model.inventory.endpoints.length} endpoints · ${when(document.model.generatedAt)}`
-                : "Map endpoints, roles, flows and risky areas"
-            }
-            agent={document.model?.agent}
-            action={
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={running}
-                onClick={() => void start("recon")}
-              >
-                <Play className="size-3.5" /> Run Recon
-              </Button>
-            }
-          />
-          <StageCard
-            icon={<ClipboardList className="size-4" />}
-            title="2. Plan & testcases"
-            detail={
-              document.plan
-                ? `${document.plan.testcases.length} testcases · ${planProgress} done · ${when(document.plan.generatedAt)}`
-                : "Prioritized testcases mapped to Slurp's checks"
-            }
-            agent={document.plan?.agent}
-            action={
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={running || !document.model}
-                  title={document.model ? undefined : "Run Recon first"}
-                  onClick={() => {
-                    if (
-                      planProgress > 0 &&
-                      !window.confirm(
-                        "Replace the test plan? Statuses and notes on the current testcases are lost.",
-                      )
-                    )
-                      return;
-                    void start("plan");
-                  }}
-                >
-                  <Play className="size-3.5" /> Plan tests
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={running}
-                  onClick={() => {
-                    if (
-                      planProgress > 0 &&
-                      !window.confirm(
-                        "Replace the test plan? Statuses and notes on the current testcases are lost.",
-                      )
-                    )
-                      return;
-                    void start("pipeline");
-                  }}
-                >
-                  <Workflow className="size-3.5" /> Recon + Plan
-                </Button>
-              </div>
-            }
-          />
-          <StageCard
-            icon={<FileText className="size-4" />}
-            title="3. Report"
-            detail={
-              document.reports.length
-                ? `${document.reports.length} report${document.reports.length === 1 ? "" : "s"} drafted`
-                : "HackerOne reports from scan findings"
-            }
-            agent={document.reports[0]?.agent}
-            action={
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={running}
-                onClick={() => setTab("reports")}
-              >
-                <FileText className="size-3.5" /> Choose findings
-              </Button>
-            }
-          />
-        </section>
+        <WorkflowBoard
+          workflow={document.workflow ?? { phases: [] }}
+          stepStatus={document.stepStatus ?? {}}
+          job={state.job}
+          agents={agents}
+          locked={running}
+          onChange={(workflow) => void save({ workflow })}
+          onRun={(only) => void startWorkflow(only)}
+          onAgentsChanged={setAgents}
+        />
 
         {state.job && <JobBar job={state.job} onStop={() => void stop()} />}
         {state.job?.status === "waiting" && state.job.pending && (
@@ -472,32 +405,6 @@ function Empty({ text }: { text: string }) {
     <p className="rounded border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
       {text}
     </p>
-  );
-}
-
-function StageCard({
-  icon,
-  title,
-  detail,
-  agent,
-  action,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  detail: string;
-  agent: AgentLabel | undefined;
-  action: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
-      <h2 className="flex items-center gap-2 text-sm font-medium">
-        {icon}
-        {title}
-      </h2>
-      <p className="text-xs text-muted-foreground">{detail}</p>
-      {agent && <p className="text-[11px] text-muted-foreground">by {by(agent)}</p>}
-      <div className="mt-auto">{action}</div>
-    </div>
   );
 }
 

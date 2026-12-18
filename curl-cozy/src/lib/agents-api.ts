@@ -236,6 +236,140 @@ export const updateAgent = (id: string, agent: AgentUpdate) =>
 export const deleteAgent = (id: string) =>
   apiFetch<SettingsView>(`${SETTINGS}/${encodeURIComponent(id)}`, { method: "DELETE" });
 
+export type TargetKind = "none" | "testcases" | "findings";
+
+/** Which testcases or findings a step works on, chosen when it runs. */
+export interface StepTarget {
+  kind: TargetKind;
+  /** Specific testcase ids, or `runId:findingId` for findings. */
+  ids?: string[];
+  status?: string[];
+  priority?: string[];
+  severity?: string[];
+  limit?: number;
+  /** Skip items this agent already handled (default true). */
+  skipDone?: boolean;
+}
+
+export interface WorkflowStep {
+  id: string;
+  name: string;
+  agent: string;
+  enabled: boolean;
+  target: StepTarget;
+}
+
+export interface WorkflowPhase {
+  id: string;
+  name: string;
+  steps: WorkflowStep[];
+}
+
+export interface Workflow {
+  phases: WorkflowPhase[];
+}
+
+export interface StepStatus {
+  status: "running" | "done" | "failed";
+  message: string;
+  at: string;
+}
+
+export const MAX_STEP_ITEMS = 20;
+
+/** What a step's agent can work on. */
+export function targetKinds(agent: AgentDefinition | undefined): TargetKind[] {
+  if (!agent) return ["none"];
+  switch (agent.id) {
+    case "recon":
+    case "planner":
+      return ["none"];
+    case "verifier":
+    case "reporter":
+      return ["findings"];
+    case "payloads":
+      return ["testcases", "findings"];
+  }
+  return agent.input === "testcase"
+    ? ["testcases"]
+    : agent.input === "finding"
+      ? ["findings"]
+      : ["none"];
+}
+
+/** The starting workflow, the same as the server's. */
+export const WORKFLOW_TEMPLATE: Workflow = {
+  phases: [
+    {
+      id: "p-recon",
+      name: "Recon",
+      steps: [
+        {
+          id: "s-recon",
+          name: "Map the application",
+          agent: "recon",
+          enabled: true,
+          target: { kind: "none" },
+        },
+      ],
+    },
+    {
+      id: "p-plan",
+      name: "Plan",
+      steps: [
+        {
+          id: "s-plan",
+          name: "Write the test plan",
+          agent: "planner",
+          enabled: true,
+          target: { kind: "none" },
+        },
+        {
+          id: "s-payloads",
+          name: "Payloads for high-priority testcases",
+          agent: "payloads",
+          enabled: false,
+          target: { kind: "testcases", priority: ["high"], limit: 5, skipDone: true },
+        },
+      ],
+    },
+    {
+      id: "p-verify",
+      name: "Verify",
+      steps: [
+        {
+          id: "s-verify",
+          name: "Verify suspected findings",
+          agent: "verifier",
+          enabled: true,
+          target: {
+            kind: "findings",
+            status: ["suspected", "needs_review"],
+            limit: 5,
+            skipDone: true,
+          },
+        },
+      ],
+    },
+    {
+      id: "p-report",
+      name: "Report",
+      steps: [
+        {
+          id: "s-report",
+          name: "Report verified findings",
+          agent: "reporter",
+          enabled: true,
+          target: { kind: "findings", status: ["verified"], limit: 10, skipDone: true },
+        },
+      ],
+    },
+  ],
+};
+
+export const newId = (prefix: string) =>
+  `${prefix}-${globalThis.crypto?.randomUUID?.().slice(0, 8) ?? Math.random().toString(36).slice(2, 10)}`;
+
 export interface AgentDocument {
   version: 1;
   notes: string;
@@ -247,6 +381,8 @@ export interface AgentDocument {
   verifications: Verification[];
   payloads: PayloadAnalysis[];
   outputs: AgentOutput[];
+  workflow: Workflow;
+  stepStatus: Record<string, StepStatus>;
 }
 
 export interface PendingApproval {
@@ -266,7 +402,9 @@ export interface PendingApproval {
 
 export interface AgentJob {
   id: string;
-  stage: "recon" | "plan" | "pipeline" | "report" | "verify" | "payloads" | "custom";
+  stage: "recon" | "plan" | "pipeline" | "report" | "verify" | "payloads" | "custom" | "workflow";
+  phase?: string | null;
+  step?: string | null;
   status: "running" | "waiting" | "done" | "failed" | "cancelled";
   pending?: PendingApproval | null;
   startedAt: string;
@@ -298,6 +436,7 @@ export const saveAgents = (
       | "verifications"
       | "payloads"
       | "outputs"
+      | "workflow"
     >
   >,
 ) => apiFetch<AgentState>(base(workspace), { method: "PUT", body: JSON.stringify(patch) });
@@ -317,6 +456,12 @@ export const runAgents = (
       ...(testcase ? { testcase } : {}),
       ...(agent ? { agent } : {}),
     }),
+  });
+
+export const runWorkflow = (workspace: string, only: { phase?: string; step?: string } = {}) =>
+  apiFetch<{ job: AgentJob }>(`${base(workspace)}/run`, {
+    method: "POST",
+    body: JSON.stringify({ stage: "workflow", ...only }),
   });
 
 export const approveAgents = (workspace: string, approve: boolean) =>

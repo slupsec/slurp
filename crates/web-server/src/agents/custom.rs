@@ -131,6 +131,12 @@ pub(crate) async fn run(context: &Context, model: &Resolved, id: &str, agent: &C
     if agent.output == "payloads" {
         return payloads::analyse_as(context, model, &system, Some((id, name)), testcase, finding).await;
     }
+    // Which item this run read, so a workflow step can skip items the agent already handled.
+    let target_id = match (testcase, finding) {
+        (Some(t), _) => Value::from(t),
+        (_, Some(f)) => Value::from(format!("{}:{}", f.run_id, f.finding_id)),
+        _ => Value::Null,
+    };
     let document = super::load(&context.storage, &context.workspace).map_err(|e| e.to_string())?;
     context.log(format!("{name}: reading the {} ({} · {})", agent.input, model.provider_name, model.model));
     let (data, label) = match agent.input.as_str() {
@@ -176,7 +182,7 @@ pub(crate) async fn run(context: &Context, model: &Resolved, id: &str, agent: &C
             return Err(format!("{} returned no usable testcases", model.provider_name));
         }
         let count = added.len();
-        let source = json!({ "id": id, "name": name });
+        let source = json!({ "id": id, "name": name, "from": target_id });
         let label_model = agent_label(model);
         update(&context.storage, &context.workspace, |d| {
             if d["plan"].is_null() {
@@ -206,6 +212,7 @@ pub(crate) async fn run(context: &Context, model: &Resolved, id: &str, agent: &C
         "agentId": id,
         "agentName": name,
         "target": label,
+        "targetId": target_id,
         "title": clip(&raw["title"], 200),
         "markdown": markdown,
         "agent": agent_label(model),

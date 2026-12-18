@@ -8,6 +8,8 @@ const api = vi.hoisted(() => ({
   approveAgents: vi.fn(),
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
+  saveAgents: vi.fn(),
+  runWorkflow: vi.fn(),
 }));
 vi.mock("@/lib/agents-api", async (original) => ({
   ...(await original<typeof import("@/lib/agents-api")>()),
@@ -191,6 +193,81 @@ describe("AI Chat agent tools", () => {
       context,
     );
     expect(api.updateAgent).toHaveBeenCalledWith("planner", { instructions: "Only GraphQL" });
+  });
+
+  it("reads, saves and runs the workflow", async () => {
+    const workflow = {
+      phases: [
+        {
+          id: "p1",
+          name: "Recon",
+          steps: [
+            { id: "s1", name: "Map", agent: "recon", enabled: true, target: { kind: "none" } },
+          ],
+        },
+      ],
+    };
+    api.fetchAgents.mockResolvedValue({
+      document: {
+        ...document,
+        workflow,
+        stepStatus: { s1: { status: "done", message: "ok", at: "" } },
+      },
+      job: null,
+    });
+    const read = await runAgentTool("get_workflow", {}, context);
+    expect(read?.result).toMatchObject({
+      phases: [{ id: "p1", steps: [{ id: "s1", last: { status: "done" } }] }],
+    });
+
+    api.fetchAgentDefinitions.mockResolvedValue([
+      { id: "recon", name: "Recon", builtin: true },
+      { id: "verifier", name: "Verifier", builtin: true },
+      { id: "custom-1", name: "Hunter", builtin: false, input: "testcase", output: "markdown" },
+    ]);
+    api.saveAgents.mockImplementation(async (_w: string, patch: unknown) => ({
+      document: { ...document, ...(patch as object) },
+      job: null,
+    }));
+    await runAgentTool(
+      "save_workflow",
+      {
+        phases: [
+          workflow.phases[0],
+          {
+            name: "Checks",
+            steps: [
+              { name: "Verify", agent: "verifier", target: { status: ["suspected"] } },
+              { name: "Hunt", agent: "custom-1", enabled: false, target: { kind: "findings" } },
+            ],
+          },
+        ],
+      },
+      context,
+    );
+    const saved = api.saveAgents.mock.calls[0]![1].workflow;
+    expect(saved.phases[0]).toEqual(workflow.phases[0]);
+    expect(saved.phases[1].id).toMatch(/^p-/);
+    expect(saved.phases[1].steps[0]).toMatchObject({
+      agent: "verifier",
+      enabled: true,
+      target: { kind: "findings", status: ["suspected"], limit: 5, skipDone: true },
+    });
+    expect(saved.phases[1].steps[1]).toMatchObject({
+      enabled: false,
+      target: { kind: "testcases" },
+    });
+
+    api.runWorkflow.mockResolvedValue({
+      job: { ...waiting, stage: "workflow", status: "running" },
+    });
+    api.fetchAgents.mockResolvedValue({
+      document,
+      job: { ...waiting, stage: "workflow", status: "done" },
+    });
+    const run = await runAgentTool("run_workflow", { phase: "p1" }, context);
+    expect(api.runWorkflow).toHaveBeenCalledWith("w1", { phase: "p1" });
+    expect(run?.result).toMatchObject({ next: "Read the result with get_agent_results." });
   });
 
   it("needs a saved workspace", async () => {

@@ -250,3 +250,15 @@ Ràng buộc cứng do **Orchestrator (code)** thực thi, không phụ thuộc 
 - `POST /api/settings/ai-agents`
 - `PUT|DELETE /api/settings/ai-agents/:agent`
 - `run` stage `custom` với `agent` (+ `testcase` hoặc `findings`)
+
+## 14. Workflow do người dùng tự dựng (đã làm)
+
+Trang AI Agents không còn các phase cố định (Recon → Plan → Report). Thay vào đó là **Workflow**:
+
+- Người dùng tự thêm, đổi tên, xoá, sắp xếp **phase** và **step** (tối đa 12 phase, 40 step).
+- Mỗi step chọn một agent bất kỳ: built-in (recon, planner, verifier, payloads, reporter) hoặc agent tự tạo. Có thể tạo agent mới ngay trong step ("+ New agent…").
+- Step đọc testcase hoặc finding có **target**: lọc theo status, priority/severity, danh sách id, giới hạn 1–20 và "bỏ qua mục agent này đã làm". Target được chọn lúc step chạy, nên step sau thấy kết quả của step trước.
+- Chạy cả workflow, một phase hoặc một step (kể cả step đang tắt). Các step chạy tuần tự, dừng ở step lỗi. Verifier vẫn hỏi duyệt request như trước.
+- Trạng thái lần chạy gần nhất của từng step lưu trong `stepStatus`. Workflow mặc định giống bố cục cũ; nút "Template" khôi phục nó.
+- Backend: `agents/workflow.rs` (kiểm tra hợp lệ, chọn target, chạy). API: `PUT /api/workspaces/:id/agents {workflow}`, `POST …/agents/run {stage:"workflow", phase?, step?}`.
+- AI Chat: `get_workflow`, `save_workflow`, `run_workflow`.

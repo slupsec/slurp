@@ -185,6 +185,11 @@ impl AiStore {
         self.snapshot().custom_agents.get(id).cloned()
     }
 
+    /// Every tester-defined agent, by id.
+    pub fn custom_agents(&self) -> BTreeMap<String, CustomAgent> {
+        self.snapshot().custom_agents
+    }
+
     /// Every agent as the UI and AI Chat list them.
     pub fn agent_list(&self) -> Vec<Value> {
         agent_list(&self.snapshot())
