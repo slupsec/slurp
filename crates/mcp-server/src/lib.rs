@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod features;
 mod scan;
+mod scan_logic;
 
 const SERVER_NAME: &str = "slurp";
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
@@ -209,23 +210,27 @@ fn tool_definitions() -> Value {
     tools_array.push(search);
     tools_array.push(json!({
         "name": "scan_passive",
-        "description": "Run passive checks on a captured response in a saved workspace: security-headers, cookie-flags and error-disclosure. Sends no requests and stores a scan run that the Scan Dashboard shows.",
+        "description": "Run passive checks on a captured response in a saved workspace: security-headers, cookie-flags, error-disclosure and active-content (SVG/HTML/XML from upload paths served inline without a script-blocking CSP = stored XSS). Sends no requests and stores a scan run that the Scan Dashboard shows.",
         "inputSchema": {"type": "object", "properties": {
             "traffic_id": {"type": "string", "description": "Entry id from list_traffic or search_history"},
             "workspace": {"type": "string", "description": "Saved workspace name or id"},
-            "checks": {"type": "array", "items": {"type": "string"}, "description": "Optional subset: security-headers, cookie-flags, error-disclosure"}
+            "checks": {"type": "array", "items": {"type": "string"}, "description": "Optional subset: security-headers, cookie-flags, error-disclosure, active-content"}
         }, "required": ["traffic_id", "workspace"]},
         "annotations": {"readOnlyHint": false}
     }));
     tools_array.push(json!({
         "name": "scan_active",
-        "description": "Run bounded active checks against the captured request target: command-injection, path-traversal, file-inclusion and oauth-redirect (redirect_uri strictness/bypass, state/nonce, form_post injection, callback fingerprint, ID-token email_verified). Sends a fresh baseline, repeated payload probes, a same-value missing control and a restore (about 20-35 requests) with no request delay, so only use it when the user explicitly asked for active scanning and the target is authorized. May change remote state; the scan run is stored in the workspace.",
+        "description": "Run bounded active checks against a captured request. Read-only checks (default): command-injection, path-traversal, file-inclusion, oauth-redirect, sql-boolean (true/false condition pairs, quote errors, DBMS fingerprint), idor (neighbouring numeric ids in path/query; GET only), auth-access (credentials removed, and replay as auth profile `profile` to find role gaps such as admin routes open to customers), token-type (refresh/2FA/ID tokens from captured login responses used as the Bearer access token). State-changing checks, run only with allow_state_change=true: business-negative (negative/zero/one-cent price, amount and quantity fields), business-duplicate (one coupon/code repeated in a list), race-condition (race_count copies sent at once), ssrf-url (internal and OAST URLs in URL fields), rate-limit (12 wrong passwords/OTPs; may lock the account). Read-only checks skip non-GET requests unless allow_state_change is set. Every probe is stored as evidence in the workspace scan run. Only use it when the user asked for active scanning of an authorized target.",
         "inputSchema": {"type": "object", "properties": {
             "traffic_id": {"type": "string", "description": "Entry id from list_traffic or search_history"},
             "workspace": {"type": "string", "description": "Saved workspace name or id"},
-            "checks": {"type": "array", "items": {"type": "string"}, "description": "Optional subset: command-injection, path-traversal, file-inclusion, oauth-redirect"},
+            "checks": {"type": "array", "items": {"type": "string"}, "description": "Optional subset of the checks above. Default: every read-only check (plus the state-changing ones when allow_state_change is true)."},
             "parameter": {"type": "string", "description": "Query parameter name, or body.<field> for a form/JSON string field. Defaults to the first query, form or JSON field."},
-            "max_requests": {"type": "integer", "minimum": 10, "maximum": 80, "description": "Probe budget (default 40)"}
+            "max_requests": {"type": "integer", "minimum": 10, "maximum": 200, "description": "Probe budget (default 60)"},
+            "allow_state_change": {"type": "boolean", "description": "Allow checks that repeat or alter requests which may change data (orders, transfers, saved settings, account lockout). Default false."},
+            "profile": {"type": "string", "description": "Auth profile name or id (see list_profiles) to replay the request as, for auth-access. Its credentials are sent but not stored or returned."},
+            "race_count": {"type": "integer", "minimum": 2, "maximum": 30, "description": "Copies sent at once by race-condition (default 10)."},
+            "setup_traffic_id": {"type": "string", "description": "History entry replayed before each business-duplicate copy, for actions that consume state (e.g. the add-to-cart request before a checkout)."}
         }, "required": ["traffic_id", "workspace"]},
         "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
     }));
@@ -298,6 +303,65 @@ async fn call_tool_content(backend: &Backend, name: &str, args: &Value) -> Resul
         ]);
     }
     Ok(vec![json!({"type": "text", "text": call_tool(backend, name, args).await?})])
+}
+
+/// Profile credentials and captured tokens for the active checks that need them.
+async fn scan_context(backend: &Backend, workspace: &str, entry: &Value, checks: &[String], args: &Value) -> Result<scan_logic::Context> {
+    let mut ctx = scan_logic::Context {
+        allow_state_change: args.get("allow_state_change").and_then(Value::as_bool).unwrap_or(false),
+        race_count: args.get("race_count").and_then(Value::as_u64).unwrap_or(10).clamp(2, 30) as usize,
+        ..Default::default()
+    };
+    if let Some(wanted) = args.get("profile").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
+        let doc = backend.get(&format!("/api/workspaces/{workspace}/profiles"), &[]).await?;
+        let profile = doc["document"]["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["id"].as_str() == Some(wanted) || p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(wanted)))
+            .ok_or_else(|| anyhow!("auth profile '{wanted}' not found; list_profiles shows the names"))?;
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        ctx.profile = Some(scan_logic::Profile {
+            name: profile["name"].as_str().unwrap_or(wanted).to_string(),
+            headers: profile["headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), text(v)?))).collect(),
+            cookies: profile["cookies"].as_array().into_iter().flatten().filter_map(|c| Some((text(&c["name"])?, text(&c["value"])?))).collect(),
+        });
+    }
+    if let Some(setup) = args.get("setup_traffic_id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+        if !setup.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(anyhow!("invalid setup_traffic_id"));
+        }
+        ctx.setup = Some(scan::entry_request(&backend.get(&format!("/api/traffic/{setup}"), &[]).await?)?);
+    }
+    let wants_tokens = checks.is_empty() || checks.iter().any(|c| c == "token-type");
+    let host = reqwest::Url::parse(entry["url"].as_str().unwrap_or_default()).ok().and_then(|u| u.host_str().map(str::to_string));
+    if let (true, Some(host)) = (wants_tokens, host) {
+        let list = backend
+            .get("/api/traffic", &[("workspace", workspace.to_string()), ("host", host), ("method", "POST".into()), ("limit", "200".into())])
+            .await
+            .unwrap_or(Value::Null);
+        let auth_words = ["login", "signin", "sign-in", "token", "auth", "session", "2fa", "mfa", "otp", "refresh", "verify", "oauth"];
+        let ids: Vec<String> = list["data"]
+            .as_array()
+            .or_else(|| list.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|e| e["url"].as_str().is_some_and(|u| auth_words.iter().any(|w| u.to_ascii_lowercase().contains(w))))
+            .filter_map(|e| e["id"].as_str().map(str::to_string))
+            .take(20)
+            .collect();
+        for id in ids {
+            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                continue;
+            }
+            if let Ok(found) = backend.get(&format!("/api/traffic/{id}"), &[]).await {
+                let body = String::from_utf8_lossy(&scan::body_bytes(&found["response_body"])).to_string();
+                let path = reqwest::Url::parse(found["url"].as_str().unwrap_or_default()).map(|u| u.path().to_string()).unwrap_or_default();
+                ctx.tokens.extend(scan_logic::tokens_in(&body, &path));
+            }
+        }
+    }
+    Ok(ctx)
 }
 
 async fn call_tool(backend: &Backend, name: &str, args: &Value) -> Result<String> {
@@ -384,8 +448,9 @@ async fn call_tool(backend: &Backend, name: &str, args: &Value) -> Result<String
             );
             let run = if active {
                 let parameter = args.get("parameter").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
-                let max_requests = args.get("max_requests").and_then(Value::as_u64).unwrap_or(40).clamp(10, 80) as usize;
-                scan::run_active(&run_id, &entry, &checks, parameter, max_requests, backend).await?
+                let max_requests = args.get("max_requests").and_then(Value::as_u64).unwrap_or(60).clamp(10, 200) as usize;
+                let ctx = scan_context(backend, &workspace, &entry, &checks, args).await?;
+                scan::run_active(&run_id, &entry, &checks, parameter, max_requests, backend, &ctx).await?
             } else {
                 scan::run_passive(&run_id, &entry, &checks)?
             };

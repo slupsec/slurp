@@ -73,6 +73,7 @@ pub(crate) fn check_id(value: &Value) -> bool {
                 | "serialize-js-xss" | "svg-entity-xss" | "twig-concat-xss" | "postmessage-audit"
                 | "cache-deception" | "cache-poisoning" | "path-confusion" | "file-upload" | "jwt-query"
                 | "graphql-endpoint" | "graphql-field-suggestion" | "openapi-exposure"
+                | "idor" | "token-type" | "business-duplicate" | "race-condition" | "ssrf-url" | "rate-limit" | "active-content"
         )
     )
 }

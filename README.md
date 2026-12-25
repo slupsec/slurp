@@ -242,7 +242,22 @@ Connected assistants can read captured credentials and bodies. `send_replay` sen
 | `list_websockets`, `get_websocket_frames` | WebSocket history |
 | `send_group` | Send 2-30 Replay tabs at the same moment for race-condition tests |
 
-The 95 checks of the Scan Dashboard run in the Slurp UI; `scan_active` covers command injection, path traversal, file inclusion and OAuth redirects, and every saved run can be read with `get_scan_run`.
+The 95 checks of the Scan Dashboard run in the Slurp UI. Over MCP, `scan_passive` adds `active-content` (uploaded SVG/HTML served inline without a script-blocking CSP), and `scan_active` runs:
+
+| Check | Finds | Needs |
+|---|---|---|
+| `command-injection`, `path-traversal`, `file-inclusion`, `oauth-redirect` | Injection and OAuth redirect flaws | |
+| `sql-boolean` | SQL injection through true/false condition pairs and quote errors, with a DBMS fingerprint | |
+| `idor` | Neighbouring numeric ids returning another owner's object (GET only) | |
+| `auth-access` | Endpoints that answer without credentials, or with a lower role's credentials | `profile` for the role comparison |
+| `token-type` | Refresh, ID or 2FA tokens accepted as access tokens | a captured login response |
+| `business-negative` | Negative, zero or one-cent prices, amounts and quantities accepted | `allow_state_change` |
+| `business-duplicate` | The same coupon or code applied several times in one list | `allow_state_change`; `setup_traffic_id` when the action consumes state (add to cart before each checkout) |
+| `race-condition` | Several of `race_count` simultaneous copies succeeding | `allow_state_change` |
+| `ssrf-url` | URL fields accepting loopback, metadata and file URLs (OAST callbacks when configured) | `allow_state_change` |
+| `rate-limit` | No throttling after 12 wrong passwords or codes | `allow_state_change` |
+
+Without `checks`, every check that does not change data runs. Read-only checks skip non-GET requests unless `allow_state_change` is set, and profile credentials are sent but never stored or returned. Every saved run can be read with `get_scan_run`.
 
 ### Driving the Slurp browser
 

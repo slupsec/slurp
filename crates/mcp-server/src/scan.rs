@@ -7,11 +7,23 @@ use crate::Backend;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Map, Value};
 
-pub const PASSIVE_CHECKS: &[&str] = &["security-headers", "cookie-flags", "error-disclosure"];
+pub const PASSIVE_CHECKS: &[&str] = &["security-headers", "cookie-flags", "error-disclosure", "active-content"];
 pub const ACTIVE_CHECKS: &[&str] = &["command-injection", "path-traversal", "file-inclusion", "oauth-redirect"];
 
 pub trait Sender {
     async fn send(&self, request: &Value, timeout_ms: u64) -> Result<Value>;
+    /// Sends the requests at the same moment (last-byte sync). Returns `{results, spreadMicros}`.
+    async fn send_group(&self, _requests: &[Value], _timeout_ms: u64) -> Result<Value> {
+        Ok(json!({"error": "group sending is not available"}))
+    }
+    /// An out-of-band probe `(id, url)` when an OAST collector is configured.
+    async fn oast_issue(&self) -> Option<(String, String)> {
+        None
+    }
+    /// Callbacks received by an OAST probe.
+    async fn oast_events(&self, _id: &str) -> Vec<Value> {
+        vec![]
+    }
 }
 
 impl Sender for Backend {
@@ -21,13 +33,30 @@ impl Sender for Backend {
         self.write(reqwest::Method::POST, "/api/replay/send", &data)
             .await
     }
+    async fn send_group(&self, requests: &[Value], timeout_ms: u64) -> Result<Value> {
+        let requests: Vec<Value> = requests
+            .iter()
+            .map(|r| json!({"method": r["method"], "url": r["url"], "headers": r["headers"], "body": r["body"], "timeout": timeout_ms}))
+            .collect();
+        self.write(reqwest::Method::POST, "/api/replay/send-group", &json!({"requests": requests})).await
+    }
+    async fn oast_issue(&self) -> Option<(String, String)> {
+        let probe = self.write(reqwest::Method::POST, "/api/scan/oast/probes", &json!({})).await.ok()?;
+        Some((probe["id"].as_str()?.to_string(), probe["url"].as_str()?.to_string()))
+    }
+    async fn oast_events(&self, id: &str) -> Vec<Value> {
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return vec![];
+        }
+        self.get(&format!("/api/scan/oast/probes/{id}"), &[]).await.ok().and_then(|p| p["events"].as_array().cloned()).unwrap_or_default()
+    }
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-fn preview(text: &str, limit: usize) -> String {
+pub(crate) fn preview(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
     }
@@ -36,7 +65,7 @@ fn preview(text: &str, limit: usize) -> String {
     out
 }
 
-fn body_bytes(raw: &Value) -> Vec<u8> {
+pub(crate) fn body_bytes(raw: &Value) -> Vec<u8> {
     raw.as_array()
         .map(|values| {
             values
@@ -55,7 +84,7 @@ fn body_string(raw: &Value) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| anyhow!("binary request bodies are not supported by MCP scans"))
 }
 
-fn header_object(entry: &Value, field: &str) -> Map<String, Value> {
+pub(crate) fn header_object(entry: &Value, field: &str) -> Map<String, Value> {
     let raw = entry[field]
         .as_str()
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -141,7 +170,7 @@ fn observed(entry: &Value, request: &Value) -> Value {
     })
 }
 
-fn sent_evidence(id: &str, label: &str, request: &Value, result: &Value) -> Value {
+pub(crate) fn sent_evidence(id: &str, label: &str, request: &Value, result: &Value) -> Value {
     if result["ok"] == true {
         let body = result["responseBody"].as_str().unwrap_or_default();
         let headers: Map<String, Value> = result["responseHeaders"]
@@ -182,7 +211,7 @@ fn sent_evidence(id: &str, label: &str, request: &Value, result: &Value) -> Valu
     }
 }
 
-fn finding(
+pub(crate) fn finding(
     check: &str,
     id: &str,
     title: &str,
@@ -213,7 +242,7 @@ fn finding(
     })
 }
 
-fn check_result(check: &str, status: &str, message: &str, findings: &[Value]) -> Value {
+pub(crate) fn check_result(check: &str, status: &str, message: &str, findings: &[Value]) -> Value {
     json!({
         "checkId": check,
         "status": status,
@@ -457,6 +486,13 @@ pub fn run_passive(id: &str, entry: &Value, requested: &[String]) -> Result<Valu
                     findings.push(item);
                 }
             }
+            "active-content" => match active_content(entry, &response_headers, &body) {
+                Some(item) => {
+                    results.push(check_result(check, "findings", "Scriptable content is served inline without a restrictive CSP.", std::slice::from_ref(&item)));
+                    findings.push(item);
+                }
+                None => results.push(check_result(check, "passed", "No inline SVG, HTML or XML from an upload path without a restrictive CSP.", &[])),
+            },
             _ => unreachable!(),
         }
     }
@@ -474,14 +510,67 @@ pub fn run_passive(id: &str, entry: &Value, requested: &[String]) -> Result<Valu
     }))
 }
 
+const UPLOAD_PATHS: &[&str] = &["upload", "avatar", "media", "attachment", "files", "user-content", "usercontent", "storage", "images/u"];
+
+/// SVG/HTML/XML returned inline from a user-content path, or SVG with script, without a CSP that
+/// blocks script. Opening the file runs its script on the application's origin (stored XSS).
+fn active_content(entry: &Value, headers: &Map<String, Value>, body: &str) -> Option<Value> {
+    let get = |name: &str| headers.get(name).and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+    let content_type = get("content-type");
+    let svg = content_type.contains("image/svg");
+    let markup = svg || ["text/html", "application/xhtml", "text/xml", "application/xml"].iter().any(|t| content_type.contains(t));
+    if !markup || get("content-disposition").starts_with("attachment") {
+        return None;
+    }
+    let csp = get("content-security-policy");
+    if csp.contains("sandbox") || csp.contains("script-src 'none'") || (csp.contains("default-src 'none'") && !csp.contains("script-src")) {
+        return None;
+    }
+    let path = reqwest::Url::parse(entry["url"].as_str().unwrap_or_default()).map(|u| u.path().to_ascii_lowercase()).unwrap_or_default();
+    let user_content = UPLOAD_PATHS.iter().any(|w| path.contains(w));
+    let lower = body.to_ascii_lowercase();
+    let script = lower.contains("<script") || lower.contains("javascript:") || {
+        let mut found = false;
+        for (index, _) in lower.match_indices(" on") {
+            let rest = &lower[index + 3..];
+            let name: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            if name.len() >= 4 && rest[name.len()..].trim_start().starts_with('=') {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !(user_content || (svg && script)) {
+        return None;
+    }
+    let mut excerpts = vec![format!("Content-Type: {content_type}"), format!("Content-Security-Policy: {}", if csp.is_empty() { "(none)" } else { &csp })];
+    if script {
+        excerpts.push("The body contains script (a <script> tag, javascript: URL or on* handler)".into());
+    }
+    let mut item = finding(
+        "active-content",
+        "inline-markup",
+        if script { "Stored XSS: scriptable file served inline" } else { "Uploaded markup served inline without CSP" },
+        "The response is SVG, HTML or XML returned inline (no Content-Disposition: attachment) without a Content-Security-Policy that blocks script. When the file comes from user uploads, opening its URL runs the uploader's script on this origin and can read tokens in localStorage or cookies.",
+        &["observed"],
+        excerpts,
+        if script { "high" } else { "medium" },
+        if script && user_content { "high" } else { "medium" },
+        "direct observation of the response type, headers and body",
+    );
+    item["remediation"] = json!("Serve user uploads from a separate cookieless domain, with Content-Disposition: attachment and Content-Security-Policy: sandbox; or convert SVG to a raster image on upload.");
+    Some(item)
+}
+
 #[derive(Clone, Debug)]
-enum Target {
+pub(crate) enum Target {
     Query { name: String, occurrence: usize },
     Form { name: String, occurrence: usize },
     Json { field: String },
 }
 
-fn percent_decode(value: &str) -> String {
+pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -512,7 +601,7 @@ fn percent_decode(value: &str) -> String {
 
 /// Percent-encodes only characters that would break the query or form syntax.
 /// `%` is preserved so callers can supply intentionally pre-encoded payloads.
-fn encode_value(value: &str) -> String {
+pub(crate) fn encode_value(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
@@ -527,7 +616,7 @@ fn encode_value(value: &str) -> String {
     out
 }
 
-fn is_form(request: &Value) -> bool {
+pub(crate) fn is_form(request: &Value) -> bool {
     request["headers"]
         .as_object()
         .into_iter()
@@ -556,7 +645,7 @@ fn json_field(request: &Value) -> Option<String> {
         .map(|(name, _)| name.clone())
 }
 
-fn select_target(request: &Value, wanted: Option<&str>) -> Result<Target> {
+pub(crate) fn select_target(request: &Value, wanted: Option<&str>) -> Result<Target> {
     let url = reqwest::Url::parse(request["url"].as_str().unwrap_or_default())?;
     let query: Vec<String> = url.query_pairs().map(|(name, _)| name.to_string()).collect();
     let body = request["body"].as_str().unwrap_or_default();
@@ -612,7 +701,7 @@ fn select_target(request: &Value, wanted: Option<&str>) -> Result<Target> {
     }
 }
 
-fn mutate(request: &Value, target: &Target, value: &str) -> Result<Value> {
+pub(crate) fn mutate(request: &Value, target: &Target, value: &str) -> Result<Value> {
     let mut out = request.clone();
     match target {
         Target::Query { name, occurrence } => {
@@ -869,12 +958,12 @@ fn payloads(check: &str, nonce: &str) -> Vec<(String, Signature)> {
 }
 
 
-fn b64url_decode(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64url_decode(input: &str) -> Option<Vec<u8>> {
     let normalized = input.replace('-', "+").replace('_', "/");
     b64_decode(&normalized)
 }
 
-fn header_value(result: &Value, name: &str) -> Option<String> {
+pub(crate) fn header_value(result: &Value, name: &str) -> Option<String> {
     result["responseHeaders"]
         .as_object()?
         .iter()
@@ -1235,6 +1324,21 @@ async fn oauth_probes<S: Sender>(
     Ok((findings, incomplete))
 }
 
+/// Every active check MCP can run.
+pub fn all_active_checks() -> Vec<&'static str> {
+    ACTIVE_CHECKS.iter().chain(crate::scan_logic::SAFE_CHECKS).chain(crate::scan_logic::STATEFUL_CHECKS).copied().collect()
+}
+
+/// Checks run when none are named: everything that does not change data, plus the
+/// state-changing checks when the caller allowed them.
+fn default_active(ctx: &crate::scan_logic::Context) -> Vec<String> {
+    let mut checks: Vec<&str> = ACTIVE_CHECKS.iter().chain(crate::scan_logic::SAFE_CHECKS).copied().collect();
+    if ctx.allow_state_change {
+        checks.extend(crate::scan_logic::STATEFUL_CHECKS);
+    }
+    checks.into_iter().map(str::to_string).collect()
+}
+
 pub async fn run_active<S: Sender>(
     id: &str,
     entry: &Value,
@@ -1242,12 +1346,24 @@ pub async fn run_active<S: Sender>(
     wanted: Option<&str>,
     max_requests: usize,
     sender: &S,
+    ctx: &crate::scan_logic::Context,
 ) -> Result<Value> {
-    let checks = select_checks(requested, ACTIVE_CHECKS, "active")?;
     let request = entry_request(entry)?;
-    let needs_target = checks.iter().any(|check| check != "oauth-redirect");
-    let target = if needs_target {
-        Some(select_target(&request, wanted)?)
+    let checks = if requested.is_empty() {
+        // OAuth probes only apply to an authorization request.
+        let url = request["url"].as_str().unwrap_or_default();
+        let oauth = url.contains("redirect_uri=") || url.contains("response_type=");
+        default_active(ctx).into_iter().filter(|c| oauth || c != "oauth-redirect").collect()
+    } else {
+        select_checks(requested, &all_active_checks(), "active")?
+    };
+    let classic = |check: &str| ACTIVE_CHECKS.contains(&check) && check != "oauth-redirect";
+    let target = if checks.iter().any(|check| classic(check)) {
+        match select_target(&request, wanted) {
+            Ok(target) => Some(target),
+            Err(error) if wanted.is_some() => return Err(error),
+            Err(_) => None,
+        }
     } else {
         None
     };
@@ -1300,9 +1416,17 @@ pub async fn run_active<S: Sender>(
             }
             continue;
         }
-        let target = target
-            .as_ref()
-            .ok_or_else(|| anyhow!("a parameter target is required for {check}"))?;
+        if !ACTIVE_CHECKS.contains(&check.as_str()) {
+            let mut probe = crate::scan_logic::Probe { sender, evidence: &mut evidence, sent: &mut sent, max_requests };
+            let outcome = crate::scan_logic::run(check, &mut probe, ctx, &request, wanted, &baseline).await?;
+            results.push(crate::scan_logic::result(check, &outcome));
+            findings.extend(outcome.findings);
+            continue;
+        }
+        let Some(target) = target.as_ref() else {
+            results.push(check_result(check, "skipped", "No query, form or JSON string parameter to inject into.", &[]));
+            continue;
+        };
         let candidates = payloads(check, &nonce);
         let mut check_findings = vec![];
         let mut incomplete = false;
@@ -1315,7 +1439,7 @@ pub async fn run_active<S: Sender>(
                 incomplete = true;
                 break;
             }
-            let candidate_request = mutate(&request, &target, payload)?;
+            let candidate_request = mutate(&request, target, payload)?;
             let candidate_id = format!("{check}-{index}");
             let candidate = sender.send(&candidate_request, 15000).await?;
             sent += 1;
@@ -1333,7 +1457,7 @@ pub async fn run_active<S: Sender>(
                 &candidate_request,
                 &repeat,
             ));
-            let control_request = mutate(&request, &target, &format!("slurp-missing-{nonce}"))?;
+            let control_request = mutate(&request, target, &format!("slurp-missing-{nonce}"))?;
             let control = sender.send(&control_request, 15000).await?;
             sent += 1;
             evidence.push(sent_evidence(
@@ -1419,7 +1543,9 @@ pub async fn run_active<S: Sender>(
             ));
         }
     }
-    if sent + 1 <= max_requests {
+    // Replaying the original "restores" read-only targets, but repeats a purchase or transfer.
+    let changed_state = checks.iter().any(|c| crate::scan_logic::STATEFUL_CHECKS.contains(&c.as_str())) && ctx.allow_state_change;
+    if !changed_state && sent < max_requests {
         let restore = sender.send(&request, 15000).await?;
         sent += 1;
         evidence.push(sent_evidence("restore-1", "Original request restore", &request, &restore));
@@ -1505,6 +1631,7 @@ mod tests {
             Some("q"),
             40,
             &Fake { uid: true },
+            &crate::scan_logic::Context::default(),
         )
         .await
         .unwrap();
@@ -1532,6 +1659,7 @@ mod tests {
             Some("q"),
             40,
             &Fake { uid: false },
+            &crate::scan_logic::Context::default(),
         )
         .await
         .unwrap();
@@ -1669,6 +1797,7 @@ mod tests {
             None,
             40,
             &OAuthFake { strict: false },
+            &crate::scan_logic::Context::default(),
         )
         .await
         .unwrap();
@@ -1690,6 +1819,7 @@ mod tests {
             None,
             40,
             &OAuthFake { strict: true },
+            &crate::scan_logic::Context::default(),
         )
         .await
         .unwrap();
@@ -1704,6 +1834,7 @@ mod tests {
             None,
             40,
             &OAuthFake { strict: true },
+            &crate::scan_logic::Context::default(),
         )
         .await
         .unwrap();
