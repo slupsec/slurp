@@ -46,6 +46,7 @@ import {
   type Verification,
 } from "@/lib/agents-api";
 import { fetchScanFindings, type DashboardFinding } from "@/lib/scan-api";
+import { addResultMessage, addToReport } from "@/lib/reports-api";
 import { fetchTrafficDetail } from "@/lib/api";
 import { mapApiEntry } from "@/lib/traffic";
 import { nextReplayTabId } from "@/lib/replay-tabs";
@@ -818,6 +819,14 @@ function ReportsPanel({
   }, [workspace, status]);
   const key = (f: DashboardFinding) => `${f.runId}:${f.finding.id}`;
   const written = new Set(reports.map((r) => r.id));
+  const sendToReports = async (ids: string[]) => {
+    try {
+      const result = await addToReport(workspace, { agentReports: ids });
+      toast[result.errors.length ? "warning" : "success"](addResultMessage(result));
+    } catch (failure) {
+      toast.error(message(failure));
+    }
+  };
   const verdicts = new Map(verifications.map((v) => [v.id, v.verdict]));
   const toggle = (id: string) =>
     setChosen((previous) =>
@@ -914,17 +923,34 @@ function ReportsPanel({
       {reports.length === 0 ? (
         <Empty text="No reports yet." />
       ) : (
-        <ul className="space-y-3">
-          {reports.map((report) => (
-            <ReportCard
-              key={report.id}
-              report={report}
-              locked={locked}
-              onSave={(next) => onChange(reports.map((r) => (r.id === next.id ? next : r)))}
-              onDelete={() => onChange(reports.filter((r) => r.id !== report.id))}
-            />
-          ))}
-        </ul>
+        <>
+          <div className="flex items-center gap-2">
+            <span className="text-muted-foreground">
+              Send drafts to the Reports page to edit them with the rest of the engagement and
+              export them in HackerOne or Bugcrowd format.
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto"
+              onClick={() => void sendToReports(reports.slice(0, 50).map((r) => r.id))}
+            >
+              <FileText className="size-3.5" /> Add all to Reports
+            </Button>
+          </div>
+          <ul className="space-y-3">
+            {reports.map((report) => (
+              <ReportCard
+                key={report.id}
+                report={report}
+                locked={locked}
+                onSave={(next) => onChange(reports.map((r) => (r.id === next.id ? next : r)))}
+                onDelete={() => onChange(reports.filter((r) => r.id !== report.id))}
+                onSendToReport={() => sendToReports([report.id])}
+              />
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );
@@ -935,11 +961,13 @@ function ReportCard({
   locked,
   onSave,
   onDelete,
+  onSendToReport,
 }: {
   report: AgentReport;
   locked: boolean;
   onSave: (report: AgentReport) => void;
   onDelete: () => void;
+  onSendToReport: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(report.markdown);
@@ -980,6 +1008,14 @@ function ReportCard({
             finding {report.findingStatus.replace("_", " ")}
           </Badge>
         )}
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => void onSendToReport()}
+          aria-label={`Add ${report.title} to Reports`}
+        >
+          <FileText className="size-3.5" /> Add to Reports
+        </Button>
         <Button size="sm" variant="outline" onClick={() => void copy(reportText(report), "report")}>
           <Copy className="size-3.5" /> Copy
         </Button>

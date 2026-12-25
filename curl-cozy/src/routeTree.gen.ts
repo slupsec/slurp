@@ -20,6 +20,7 @@ import { Route as MatrixRouteImport } from './routes/matrix'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as ProfilesRouteImport } from './routes/profiles'
 import { Route as ReplayRouteImport } from './routes/replay'
+import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as ScopeRouteImport } from './routes/scope'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ToolsRouteImport } from './routes/tools'
@@ -80,6 +81,11 @@ const ReplayRoute = ReplayRouteImport.update({
   path: '/replay',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ReportsRoute = ReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ScopeRoute = ScopeRouteImport.update({
   id: '/scope',
   path: '/scope',
@@ -113,6 +119,7 @@ export interface FileRoutesByFullPath {
   '/mcp': typeof McpRoute
   '/profiles': typeof ProfilesRoute
   '/replay': typeof ReplayRoute
+  '/reports': typeof ReportsRoute
   '/scope': typeof ScopeRoute
   '/settings': typeof SettingsRoute
   '/tools': typeof ToolsRoute
@@ -130,6 +137,7 @@ export interface FileRoutesByTo {
   '/mcp': typeof McpRoute
   '/profiles': typeof ProfilesRoute
   '/replay': typeof ReplayRoute
+  '/reports': typeof ReportsRoute
   '/scope': typeof ScopeRoute
   '/settings': typeof SettingsRoute
   '/tools': typeof ToolsRoute
@@ -148,6 +156,7 @@ export interface FileRoutesById {
   '/mcp': typeof McpRoute
   '/profiles': typeof ProfilesRoute
   '/replay': typeof ReplayRoute
+  '/reports': typeof ReportsRoute
   '/scope': typeof ScopeRoute
   '/settings': typeof SettingsRoute
   '/tools': typeof ToolsRoute
@@ -167,6 +176,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/profiles'
     | '/replay'
+    | '/reports'
     | '/scope'
     | '/settings'
     | '/tools'
@@ -184,6 +194,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/profiles'
     | '/replay'
+    | '/reports'
     | '/scope'
     | '/settings'
     | '/tools'
@@ -201,6 +212,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/profiles'
     | '/replay'
+    | '/reports'
     | '/scope'
     | '/settings'
     | '/tools'
@@ -219,6 +231,7 @@ export interface RootRouteChildren {
   McpRoute: typeof McpRoute
   ProfilesRoute: typeof ProfilesRoute
   ReplayRoute: typeof ReplayRoute
+  ReportsRoute: typeof ReportsRoute
   ScopeRoute: typeof ScopeRoute
   SettingsRoute: typeof SettingsRoute
   ToolsRoute: typeof ToolsRoute
@@ -304,6 +317,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ReplayRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/reports': {
+      id: '/reports'
+      path: '/reports'
+      fullPath: '/reports'
+      preLoaderRoute: typeof ReportsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/scope': {
       id: '/scope'
       path: '/scope'
@@ -347,6 +367,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpRoute: McpRoute,
   ProfilesRoute: ProfilesRoute,
   ReplayRoute: ReplayRoute,
+  ReportsRoute: ReportsRoute,
   ScopeRoute: ScopeRoute,
   SettingsRoute: SettingsRoute,
   ToolsRoute: ToolsRoute,

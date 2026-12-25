@@ -105,6 +105,23 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("list_websockets", "List captured WebSocket connections in a workspace, newest first.", json!({"limit":{"type":"integer","minimum":1,"maximum":200}}), &[], true, false),
         tool("get_websocket_frames", "Read the frames of one WebSocket connection (direction, opcode, text) in order, starting after frame number after.",
             json!({"connection_id":{"type":"string"},"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500}}), &["connection_id"], true, false),
+        // Reports
+        tool("list_report_items", "List the items on Slurp's Reports page for a workspace: id, title, severity and CVSS score, CWE, Bugcrowd VRT, status, source (scan, AI Report writer, manual, MCP) and endpoint. Read one with get_report_item.",
+            json!({"status":{"type":"string","enum":["draft","ready","submitted","triaged","duplicate","informative","not_applicable","resolved"]}}), &[], true, false),
+        tool("get_report_item", "Read one report item with every field (summary, steps, impact, remediation, references, redacted evidence), or render it as a HackerOne or Bugcrowd submission when format is given.",
+            json!({"item_id":{"type":"string"},"format":{"type":"string","enum":["hackerone","bugcrowd"]}}), &["item_id"], true, false),
+        tool("add_to_report", "Send findings to Slurp's Reports page, where the tester reviews and exports them. Give findings (run_id and finding_id from list_scan_findings), agent_reports (ids of AI Report writer drafts from get_agent_results kind reports), and/or one manual item you wrote yourself (title is required; summary, steps, impact, remediation, references, severity, asset, endpoint, method, parameter, cvss_vector, cwe, weakness, vrt_category, vrt_priority). Scan findings get a suggested CWE, CVSS vector and VRT, and their evidence is copied with secrets redacted. Sending a finding that is already there refreshes it. At most 50 per call. Only report what the evidence supports.",
+            json!({"findings":{"type":"array","items":finding.clone(),"maxItems":50},"agent_reports":{"type":"array","items":{"type":"string"},"maxItems":50},
+                   "manual":{"type":"object","properties":{"title":{"type":"string"},"summary":{"type":"string"},"steps":{"type":"string","description":"Markdown numbered list"},"impact":{"type":"string"},"remediation":{"type":"string"},"references":{"type":"string"},
+                     "severity":{"type":"string","enum":["none","low","medium","high","critical"]},"asset":{"type":"string"},"endpoint":{"type":"string"},"method":{"type":"string"},"parameter":{"type":"string"},
+                     "cvss_vector":{"type":"string","description":"CVSS:3.1/AV:_/AC:_/PR:_/UI:_/S:_/C:_/I:_/A:_"},"cwe":{"type":"integer"},"weakness":{"type":"string"},"vrt_category":{"type":"string"},"vrt_priority":{"type":"string","enum":["P1","P2","P3","P4","P5"]},
+                     "evidence":{"type":"array","maxItems":10,"items":{"type":"object","properties":{"request":{"type":"string"},"response":{"type":"string"},"curl":{"type":"string"}},"required":["request"]}}},"required":["title"]}}),
+            &[], false, false),
+        tool("update_report_item", "Edit fields of a report item (same fields as add_to_report's manual item, plus status). Only change what the user asked for or what the evidence supports; the tester reviews every item before submitting.",
+            json!({"item_id":{"type":"string"},"fields":{"type":"object","description":"title, summary, steps, impact, remediation, references, severity, asset, endpoint, method, parameter, cvss_vector, cwe, weakness, vrt_category, vrt_priority, status, notes"}}),
+            &["item_id","fields"], false, false),
+        tool("export_report", "Render report items as one Markdown document in HackerOne or Bugcrowd format: a summary table ordered by severity, then each item. Defaults to every item and the workspace's platform.",
+            json!({"format":{"type":"string","enum":["hackerone","bugcrowd"]},"item_ids":{"type":"array","items":{"type":"string"}}}), &[], true, false),
         tool("send_group", "Send several saved Replay tabs at the same moment (last-byte sync) to test race conditions, e.g. redeeming one coupon twice. tab_ids lists 2-30 tabs (a tab may repeat). Returns each response's status, size and time and the spread between them. Sends real requests that may change data; only use it when the user asked for a race test on an authorized target.",
             json!({"tab_ids":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":30},"timeout_ms":{"type":"integer","minimum":1000,"maximum":30000}}), &["tab_ids"], false, true),
     ]
@@ -561,9 +578,130 @@ async fn run(backend: &Backend, name: &str, args: &Value) -> Result<String> {
             }
             pretty(&backend.get(&format!("/api/websockets/{id}/frames"), &q).await?)
         }
+        "list_report_items" => {
+            let document = backend.get(&format!("{base}/reports"), &[]).await?;
+            let status = text_arg(args, "status");
+            let rows: Vec<Value> = document["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|i| status.is_none_or(|s| i["status"] == s))
+                .map(|i| {
+                    json!({"id": i["id"], "title": i["title"], "severity": i["severity"], "cvss": i["cvss"]["score"], "cwe": i["weakness"]["cwe"], "vrt": i["vrt"]["category"],
+                           "status": i["status"], "source": i["source"]["label"], "addedVia": i["addedVia"], "method": i["method"], "endpoint": i["endpoint"]})
+                })
+                .collect();
+            pretty(&json!({"program": document["program"], "items": rows}))
+        }
+        "get_report_item" => {
+            let id = id_arg(args, "item_id")?;
+            match text_arg(args, "format") {
+                Some(format) if ["hackerone", "bugcrowd"].contains(&format) => {
+                    let rendered = backend.get(&format!("{base}/reports/items/{id}/render"), &[("format", format.to_string())]).await?;
+                    Ok(rendered["markdown"].as_str().unwrap_or("").to_string())
+                }
+                Some(_) => Err(anyhow!("format is hackerone or bugcrowd")),
+                None => {
+                    let document = backend.get(&format!("{base}/reports"), &[]).await?;
+                    let mut item = document["items"].as_array().into_iter().flatten().find(|i| i["id"] == id).cloned().ok_or_else(|| anyhow!("report item {id} not found"))?;
+                    if let Some(map) = item.as_object_mut() {
+                        map.remove("notes");
+                    }
+                    pretty(&item)
+                }
+            }
+        }
+        "add_to_report" => {
+            let mut body = json!({"via": "mcp"});
+            if let Some(list) = args.get("findings").and_then(Value::as_array) {
+                let refs: Vec<Value> = list
+                    .iter()
+                    .map(|f| json!({"runId": f["run_id"].as_str().unwrap_or(""), "findingId": f["finding_id"].as_str().unwrap_or("")}))
+                    .collect();
+                body["findings"] = json!(refs);
+            }
+            if let Some(list) = args.get("agent_reports").and_then(Value::as_array) {
+                body["agentReports"] = json!(list.iter().filter_map(Value::as_str).collect::<Vec<_>>());
+            }
+            if let Some(manual) = args.get("manual") {
+                body["manual"] = report_fields(manual)?;
+            }
+            pretty(&backend.write(Method::POST, &format!("{base}/reports/items"), &body).await?)
+        }
+        "update_report_item" => {
+            let id = id_arg(args, "item_id")?;
+            let given = args.get("fields").cloned().unwrap_or(Value::Null);
+            let mut fields = report_fields(&given)?;
+            // A pair given by half keeps the other half's current value.
+            let half = |a: &str, b: &str| given.get(a).is_some() != given.get(b).is_some();
+            if half("cwe", "weakness") || half("vrt_category", "vrt_priority") {
+                let document = backend.get(&format!("{base}/reports"), &[]).await?;
+                let current = document["items"].as_array().into_iter().flatten().find(|i| i["id"] == id).cloned().ok_or_else(|| anyhow!("report item {id} not found"))?;
+                if half("cwe", "weakness") {
+                    if given.get("cwe").is_none() {
+                        fields["weakness"]["cwe"] = current["weakness"]["cwe"].clone();
+                    } else {
+                        fields["weakness"]["name"] = current["weakness"]["name"].clone();
+                    }
+                }
+                if half("vrt_category", "vrt_priority") {
+                    if given.get("vrt_category").is_none() {
+                        fields["vrt"]["category"] = current["vrt"]["category"].clone();
+                    } else {
+                        fields["vrt"]["priority"] = current["vrt"]["priority"].clone();
+                    }
+                }
+            }
+            let item = backend.write(Method::PUT, &format!("{base}/reports/items/{id}"), &fields).await?;
+            pretty(&json!({"id": item["id"], "title": item["title"], "severity": item["severity"], "cvss": item["cvss"], "status": item["status"], "updatedAt": item["updatedAt"]}))
+        }
+        "export_report" => {
+            let mut q = Vec::new();
+            if let Some(format) = text_arg(args, "format") {
+                q.push(("format", format.to_string()));
+            }
+            if let Some(ids) = args.get("item_ids").and_then(Value::as_array) {
+                let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+                if ids.iter().any(|id| id_arg(&json!({"id": id}), "id").is_err()) {
+                    return Err(anyhow!("invalid item id"));
+                }
+                q.push(("items", ids.join(",")));
+            }
+            let exported = backend.get(&format!("{base}/reports/export"), &q).await?;
+            let text = exported["markdown"].as_str().unwrap_or("").to_string();
+            Ok(if text.len() > MAX_OUTPUT { format!("{}\n… (cut: export fewer item_ids)", &text[..text.floor_char_boundary(MAX_OUTPUT)]) } else { text })
+        }
         "send_group" => send_group(backend, &base, args).await,
         other => Err(anyhow!("unknown tool: {other}")),
     }
+}
+
+/// Maps the flat MCP report fields to the Reports API shape (cvss, weakness and vrt objects).
+fn report_fields(fields: &Value) -> Result<Value> {
+    let input = fields.as_object().ok_or_else(|| anyhow!("fields must be an object"))?;
+    let mut out = Map::new();
+    for (key, value) in input {
+        match key.as_str() {
+            "title" | "summary" | "steps" | "impact" | "remediation" | "references" | "severity" | "asset" | "endpoint" | "method" | "parameter" | "status" | "notes" | "evidence" => {
+                out.insert(key.clone(), value.clone());
+            }
+            "cvss_vector" => {
+                out.insert("cvss".into(), json!({"vector": value}));
+            }
+            "cwe" | "weakness" | "vrt_category" | "vrt_priority" => {}
+            other => return Err(anyhow!("{other} is not a report field")),
+        }
+    }
+    if input.contains_key("cwe") || input.contains_key("weakness") {
+        out.insert("weakness".into(), json!({"cwe": input.get("cwe").cloned().unwrap_or(Value::Null), "name": input.get("weakness").and_then(Value::as_str).unwrap_or("")}));
+    }
+    if input.contains_key("vrt_category") || input.contains_key("vrt_priority") {
+        out.insert(
+            "vrt".into(),
+            json!({"category": input.get("vrt_category").and_then(Value::as_str).unwrap_or(""), "priority": input.get("vrt_priority").and_then(Value::as_str).unwrap_or("")}),
+        );
+    }
+    Ok(Value::Object(out))
 }
 
 /// Auth profiles without any secret value: only names of headers, cookies and variables.

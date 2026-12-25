@@ -61,6 +61,8 @@ const TOOLS: { name: string; summary: string; params: string; destructive?: bool
   { name: 'get_intercept, set_intercept, forward_intercepted, drop_intercepted, forward_all_intercepted, set_scope', summary: 'Hold, edit, forward or drop live traffic, and set the target Scope.', params: 'requests, responses, id, edits, enabled, domains', destructive: true },
   { name: 'list_websockets, get_websocket_frames', summary: 'Captured WebSocket connections and their frames.', params: 'workspace, connection_id, after, limit' },
   { name: 'send_group', summary: 'Send 2-30 saved Replay tabs at the same moment to test race conditions.', params: 'workspace, tab_ids, timeout_ms', destructive: true },
+  { name: 'list_report_items, get_report_item, export_report', summary: 'Read the Reports page: items with severity, CWE and VRT, one item in full or rendered for HackerOne or Bugcrowd, or every item as one Markdown report.', params: 'workspace, item_id, format, item_ids, status' },
+  { name: 'add_to_report, update_report_item', summary: 'Send scan findings, AI Report writer drafts or a report you wrote to the Reports page, and edit items. The tester reviews every item before submitting.', params: 'workspace, findings, agent_reports, manual, item_id, fields' },
   { name: 'browser_*', summary: 'Drive the Slurp browser: open, navigate, read, click, type, screenshot, close.', params: 'url, selector, text, …' },
 ];
 

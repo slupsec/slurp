@@ -3,6 +3,8 @@ import { useScan } from "@/lib/scan-context";
 import { fetchScanFindings, type DashboardFinding, type ScanSummary } from "@/lib/scan-api";
 import type { ScanRun } from "@/lib/scan";
 import { Button } from "./ui/button";
+import { toast } from "sonner";
+import { addResultMessage, addToReport } from "@/lib/reports-api";
 const input = "rounded border border-border bg-background p-2 text-xs";
 export function ScanDashboard({
   tasks,
@@ -28,6 +30,16 @@ export function ScanDashboard({
   }, [offset, scan.workspace]);
 
   const backendWorkspace = scan.workspace ?? "temporary";
+  const sendToReport = async (refs: { runId: string; findingId: string }[]) => {
+    if (!scan.workspace || !refs.length) return;
+    try {
+      const result = await addToReport(scan.workspace, { findings: refs });
+      toast[result.errors.length ? "warning" : "success"](addResultMessage(result));
+      window.dispatchEvent(new Event("slurp:reports-changed"));
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
   useEffect(() => {
     const update = () => setRefresh((v) => v + 1);
     window.addEventListener("slurp:scan-changed", update);
@@ -314,7 +326,26 @@ export function ScanDashboard({
       </section>
       <section className="rounded-lg border bg-card">
         <div className="space-y-3 border-b p-4">
-          <h2 className="font-medium">Findings</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="font-medium">Findings</h2>
+            {scan.workspace && findings.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                onClick={() =>
+                  void sendToReport(
+                    findings
+                      .filter((row) => row.finding.status !== "false_positive")
+                      .slice(0, 50)
+                      .map((row) => ({ runId: row.runId, findingId: row.finding.id })),
+                  )
+                }
+              >
+                Add shown to report
+              </Button>
+            )}
+          </div>
           <div className="flex flex-wrap gap-2">
             <input
               aria-label="Search findings"
@@ -409,6 +440,19 @@ export function ScanDashboard({
                     >
                       View evidence
                     </Button>
+                    {scan.workspace && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="ml-1"
+                        onClick={() =>
+                          void sendToReport([{ runId: row.runId, findingId: row.finding.id }])
+                        }
+                        aria-label={`Add finding ${row.finding.id} to report`}
+                      >
+                        Add to report
+                      </Button>
+                    )}
                   </td>
                 </tr>
               ))}

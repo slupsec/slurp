@@ -39,6 +39,7 @@ pub mod capture_client;
 pub mod origin;
 pub mod race_sender;
 pub mod agents;
+pub mod reports;
 pub mod replay;
 pub mod http_sender;
 mod http_target;
@@ -140,6 +141,11 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         .route("/api/ai/chat", post(ai_settings::chat_endpoint))
         .route("/api/settings/ai-agents", post(ai_settings::create_agent))
         .route("/api/settings/ai-agents/:agent", put(ai_settings::update_agent).delete(ai_settings::delete_agent))
+        .route("/api/workspaces/:id/reports", get(reports::get_document).put(reports::put_program))
+        .route("/api/workspaces/:id/reports/export", get(reports::export))
+        .route("/api/workspaces/:id/reports/items", post(reports::add_items))
+        .route("/api/workspaces/:id/reports/items/:item", axum::routing::put(reports::update_item).delete(reports::delete_item))
+        .route("/api/workspaces/:id/reports/items/:item/render", get(reports::render_item))
         .route("/api/workspaces/:id/agents", get(agents::get_state).put(agents::put_document))
         .route("/api/workspaces/:id/agents/run", post(agents::run))
         .route("/api/workspaces/:id/agents/cancel", post(agents::cancel))

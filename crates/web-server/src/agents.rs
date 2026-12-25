@@ -1451,7 +1451,7 @@ pub fn cvss31(vector: &str) -> Option<f64> {
     })
 }
 
-fn rating(score: f64) -> &'static str {
+pub(crate) fn rating(score: f64) -> &'static str {
     match score {
         s if s <= 0.0 => "none",
         s if s < 4.0 => "low",
@@ -1606,17 +1606,17 @@ pub(crate) fn split_url(url: &str) -> (String, String) {
 }
 
 /// A redacted HTTP request, its cURL command and a redacted response.
-struct Exchange {
-    request: String,
-    curl: String,
-    response: Option<String>,
+pub(crate) struct Exchange {
+    pub(crate) request: String,
+    pub(crate) curl: String,
+    pub(crate) response: Option<String>,
 }
 
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-fn exchange(evidence: &Value) -> Option<Exchange> {
+pub(crate) fn exchange(evidence: &Value) -> Option<Exchange> {
     let request = &evidence["request"];
     let method = request["method"].as_str()?;
     let url = request["url"].as_str()?;
