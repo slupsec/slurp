@@ -107,7 +107,7 @@ it("searches the schema and opens a type", async () => {
   fireEvent.click(await screen.findByText("User.secret"));
   expect(screen.getByText("secret")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Back/ }));
-  expect(screen.getByRole("tab", { name: "querys" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Queries" })).toBeTruthy();
 });
 
 it("explains a disabled introspection and keeps the editor usable", async () => {

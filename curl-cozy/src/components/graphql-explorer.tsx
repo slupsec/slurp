@@ -335,7 +335,8 @@ export function GraphqlExplorer({
                   )}
                   onClick={() => setTab(id)}
                 >
-                  {id === "types" ? "Types" : `${id}s`}
+                  {{ query: "Queries", mutation: "Mutations", types: "Types" }[id as string] ??
+                    `${id}s`}
                 </button>
               ))}
             </div>
