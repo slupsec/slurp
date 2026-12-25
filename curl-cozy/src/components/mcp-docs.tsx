@@ -50,6 +50,18 @@ const TOOLS: { name: string; summary: string; params: string; destructive?: bool
   { name: 'rename_replay', summary: 'Rename a Replay tab.', params: 'workspace, tab_id, name' },
   { name: 'send_replay', summary: 'Send a saved request to an HTTP(S) target, including localhost and LAN; save and display the response.', params: 'workspace, tab_id, timeout_ms, max_body_bytes' },
   { name: 'clear_traffic', summary: 'Permanently delete traffic: one workspace, or everything when omitted.', params: 'workspace', destructive: true },
+  { name: 'scan_passive / scan_active', summary: 'Passive checks on a captured response, or bounded active checks against its target; the run is saved to the Scan Dashboard.', params: 'workspace, traffic_id, checks' },
+  { name: 'list_scan_findings, list_scan_runs, get_scan_run', summary: 'Read saved scan findings and runs with their evidence.', params: 'workspace, search, status, severity, run_id' },
+  { name: 'list_agents, get_agents, get_agent_results', summary: 'AI Agents, the workspace workflow with each step\'s last result, and what the agents produced.', params: 'workspace, kind, id' },
+  { name: 'run_agent, save_workflow, run_workflow', summary: 'Run one agent, replace the workflow, or run it (all, one phase or one step). The Verifier\'s requests are approved only in Slurp.', params: 'workspace, agent, findings, testcase, phases, phase, step' },
+  { name: 'get_agent_job, cancel_agent_job', summary: 'Follow or stop the current agent job.', params: 'workspace, wait_seconds' },
+  { name: 'get_intruder, save_intruder, list_intruder_runs, get_intruder_results', summary: 'Read or change the Intruder configuration and read attack results (attacks start in Slurp).', params: 'workspace, document, run_id, filters' },
+  { name: 'get_flows, save_flows, list_flow_runs, get_flow_run', summary: 'Read or change Flows and read their runs.', params: 'workspace, document, run_id' },
+  { name: 'list_matrix_runs, get_matrix_run, list_profiles', summary: 'Authorization Matrix results and auth profile names (secret values are never returned).', params: 'workspace, run_id' },
+  { name: 'get_intercept, set_intercept, forward_intercepted, drop_intercepted, forward_all_intercepted, set_scope', summary: 'Hold, edit, forward or drop live traffic, and set the target Scope.', params: 'requests, responses, id, edits, enabled, domains', destructive: true },
+  { name: 'list_websockets, get_websocket_frames', summary: 'Captured WebSocket connections and their frames.', params: 'workspace, connection_id, after, limit' },
+  { name: 'send_group', summary: 'Send 2-30 saved Replay tabs at the same moment to test race conditions.', params: 'workspace, tab_ids, timeout_ms', destructive: true },
+  { name: 'browser_*', summary: 'Drive the Slurp browser: open, navigate, read, click, type, screenshot, close.', params: 'url, selector, text, …' },
 ];
 
 const PROMPTS = [
@@ -203,6 +215,7 @@ export function McpView() {
           <ul className="mt-2 list-disc space-y-1.5 pl-5 text-xs leading-5 text-muted-foreground">
             <li>Captured traffic can contain tokens, cookies and personal data; an assistant connected over MCP can read all of it.</li>
             <li>Replay tools can change saved tabs; send_replay sends a real request and can change remote data. clear_traffic deletes captured history.</li>
+            <li>send_group, scan_active, forward_intercepted and the Verifier send real requests. While set_intercept is on, matching traffic waits until it is forwarded or dropped.</li>
             <li>Bodies are returned as text and truncated (4 KB by default); binary bodies are described, not included.</li>
           </ul>
         </section>

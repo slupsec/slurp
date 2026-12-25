@@ -228,6 +228,22 @@ For a different API port, use `args: ["mcp", "--api", "http://127.0.0.1:15174"]`
 
 Connected assistants can read captured credentials and bodies. `send_replay` sends real requests, and `clear_traffic` deletes history; use your client's tool approval controls accordingly.
 
+### Workspace features
+
+| Tools | What they do |
+|---|---|
+| `list_scan_findings`, `list_scan_runs`, `get_scan_run` | Read saved scan findings and runs with evidence |
+| `list_agents`, `get_agents`, `get_agent_results` | AI Agents, the workspace workflow and what the agents produced |
+| `run_agent`, `save_workflow`, `run_workflow`, `get_agent_job`, `cancel_agent_job` | Run agents or the tester's workflow and follow the job. The Verifier's requests are approved only by the user in Slurp |
+| `get_intruder`, `save_intruder`, `list_intruder_runs`, `get_intruder_results` | Intruder configuration and attack results (attacks are started in Slurp) |
+| `get_flows`, `save_flows`, `list_flow_runs`, `get_flow_run` | Flows and their runs |
+| `list_matrix_runs`, `get_matrix_run`, `list_profiles` | Authorization Matrix results; profile names only, never secret values |
+| `get_intercept`, `set_intercept`, `forward_intercepted`, `drop_intercepted`, `forward_all_intercepted`, `set_scope` | Intercept live traffic and set the target Scope |
+| `list_websockets`, `get_websocket_frames` | WebSocket history |
+| `send_group` | Send 2-30 Replay tabs at the same moment for race-condition tests |
+
+The 95 checks of the Scan Dashboard run in the Slurp UI; `scan_active` covers command injection, path traversal, file inclusion and OAuth redirects, and every saved run can be read with `get_scan_run`.
+
 ### Driving the Slurp browser
 
 The `browser_*` tools let an assistant use the Slurp browser (see **Open browser**) the way a tester would, while every request lands in HTTP History for the other tools:
