@@ -22,7 +22,7 @@ impl Drop for PendingApi {
         if let Some(key) = self.1.take() { self.0.lock().unwrap().remove(&key); }
     }
 }
-fn digest_id(prefix: &str, bytes: &[u8]) -> String {
+pub(super) fn digest_id(prefix: &str, bytes: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
     format!("{prefix}{}", digest.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
@@ -44,16 +44,16 @@ fn complete_api(run: &Value) -> bool {
 }
 
 #[derive(Clone)]
-pub struct AuditState(Arc<Inner>);
-struct Inner {
+pub struct AuditState(pub(super) Arc<Inner>);
+pub(super) struct Inner {
     enabled: AtomicBool,
-    queued: AtomicUsize,
-    active: AtomicUsize,
-    completed: AtomicUsize,
-    skipped: AtomicUsize,
-    errors: AtomicUsize,
+    pub(super) queued: AtomicUsize,
+    pub(super) active: AtomicUsize,
+    pub(super) completed: AtomicUsize,
+    pub(super) skipped: AtomicUsize,
+    pub(super) errors: AtomicUsize,
 }
-pub struct AuditRuntime(Vec<JoinHandle<()>>);
+pub struct AuditRuntime(pub(super) Vec<JoinHandle<()>>);
 impl Drop for AuditRuntime {
     fn drop(&mut self) {
         for task in &self.0 {
@@ -71,19 +71,34 @@ impl AuditState {
             "skipped":self.0.skipped.load(Ordering::Relaxed),"errors":self.0.errors.load(Ordering::Relaxed)})
     }
 }
-pub async fn status(Extension(state): Extension<AuditState>) -> Json<Value> {
-    Json(state.status())
+pub async fn status(
+    Extension(state): Extension<AuditState>,
+    Extension(intercept): Extension<Arc<Intercept>>,
+    Extension(templates): Extension<super::scan_templates::TemplateStore>,
+) -> Json<Value> {
+    let mut status = state.status();
+    status["templates"] = json!({"enabled": templates.automatic(), "scoped": super::auto_templates::has_scope(&intercept)});
+    Json(status)
 }
 #[derive(Deserialize)]
 pub struct Settings {
-    enabled: bool,
+    enabled: Option<bool>,
+    /// Run the enabled scan templates as part of the audit; remembered across restarts.
+    templates: Option<bool>,
 }
 pub async fn settings(
     Extension(state): Extension<AuditState>,
+    Extension(intercept): Extension<Arc<Intercept>>,
+    Extension(templates): Extension<super::scan_templates::TemplateStore>,
     Json(settings): Json<Settings>,
-) -> Json<Value> {
-    state.0.enabled.store(settings.enabled, Ordering::Relaxed);
-    Json(state.status())
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    if let Some(on) = settings.templates {
+        templates.set_automatic(on).await?;
+    }
+    if let Some(on) = settings.enabled {
+        state.0.enabled.store(on, Ordering::Relaxed);
+    }
+    Ok(status(Extension(state), Extension(intercept), Extension(templates)).await)
 }
 
 pub fn start(
@@ -424,7 +439,7 @@ fn start_header_audit(
     vec![capture, worker]
 }
 
-fn eligible(entry: &TrafficEntry) -> bool {
+pub(super) fn eligible(entry: &TrafficEntry) -> bool {
     entry.source == "proxy"
         && (200..600).contains(&entry.status_code)
         && entry.error.is_none()
@@ -631,7 +646,7 @@ pub(crate) fn run(
             "parameters":[],"allowSending":mode=="active","baselineSamples":1,"maxRequests":2,"rate":2,"delay":500,"diffOptions":{}},
         "sent":sent,"bytes":bytes,"baselineStable":null,"baselineIds":["observed"],"evidence":evidence,"findings":findings,"checks":checks})
 }
-fn credential_header(name: &str) -> bool {
+pub(super) fn credential_header(name: &str) -> bool {
     matches!(
         name,
         "authorization"

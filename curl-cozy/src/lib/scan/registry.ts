@@ -758,11 +758,11 @@ export const checkRegistry: readonly CheckMetadata[] = [
   ),
   entry(
     "nuclei-template",
-    "Nuclei templates (bounded native subset)",
+    "Nuclei templates",
     "intrusive",
     "Templates",
-    "Captured request; pasted/imported Nuclei YAML; intrusive opt-in",
-    "Supported http GET/POST requests with status/word/regex/size matchers; unsupported protocols, raw, payloads and cross-origin paths rejected",
+    "Saved templates from the Templates page or pasted Nuclei YAML; intrusive opt-in",
+    "HTTP templates with raw requests, payloads, matchers, extractors and DSL; other protocols and other hosts are refused",
     "experimental",
   ),
   entry(

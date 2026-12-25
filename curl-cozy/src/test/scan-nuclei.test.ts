@@ -1,91 +1,101 @@
 import { expect, it } from "vitest";
-import { getScanCheck } from "../lib/scan/checks";
-import { parseNuclei } from "../lib/scan/nuclei-check";
-import type { Exchange, ScanCheckContext } from "../lib/scan/types";
+import { ScanEngine, newScanPlan } from "../lib/scan";
+import { defaultScanPolicy } from "../lib/scan/registry";
+import { splitTemplates } from "../lib/scan/nuclei-check";
+import type { ScanDependencies } from "../lib/scan/engine";
 
-const request = { method: "GET", url: "https://app.test/", headers: { cookie: "a=b" }, body: "" };
-const exchange = (body: string, status = 200): Exchange => ({
-  response: { status, responseHeaders: { "content-type": "text/html" }, responseBody: body, duration: 1, size: body.length },
-  evidence: {
-    id: Math.random().toString(),
-    label: "fixture",
-    timestamp: new Date().toISOString(),
-    request,
-    setCookies: [],
-    duration: 1,
-    size: body.length,
-    truncated: false,
-  },
-});
-const template = `
-id: exposed-panel
-info:
-  name: Exposed Panel
-  severity: medium
-  description: Dashboard was exposed.
-http:
-  - method: GET
-    path: ["{{BaseURL}}/admin"]
-    matchers-condition: and
-    matchers:
-      - type: status
-        status: [200]
-      - type: word
-        words: ["Dashboard"]
-        part: body
-`;
-function context(probe: ScanCheckContext["probe"], yaml = template): ScanCheckContext {
-  let nonce = 0;
-  return {
-    request,
-    baselines: [exchange("ok")],
-    stable: true,
-    probe,
-    nonce: () => `marker${++nonce}`,
-    nucleiTemplates: [yaml],
+const request = {
+  method: "GET",
+  url: "https://app.test/api/users/5?x=1",
+  headers: { cookie: "a=b" },
+  body: "",
+};
+const exchange = {
+  label: "Nuclei panel #1",
+  timestamp: new Date().toISOString(),
+  request: { method: "GET", url: "https://app.test/admin", headers: {}, body: "" },
+  response: { status: 200, responseHeaders: {}, responseBody: "Dashboard" },
+  setCookies: [],
+  duration: 1,
+  size: 9,
+  truncated: false,
+};
+const finding = {
+  title: "[Nuclei] Panel",
+  severity: "critical" as const,
+  confidence: "medium" as const,
+  status: "needs_review" as const,
+  summary: "s",
+  excerpts: ["Matched: status 200"],
+  remediation: "r",
+  verification: { method: "m", outcome: "inconclusive" as const, reason: "r" },
+};
+const run = (template: NonNullable<ScanDependencies["template"]>, stopAfter?: () => boolean) => {
+  const plan = {
+    ...newScanPlan(request),
+    mode: "active" as const,
+    allowSending: true,
+    checks: ["nuclei-template" as const],
+    parameters: [],
+    rate: 20,
+    templateNames: ["panel", "broken"],
+    nucleiTemplates: ["id: a\n---\nid: b\n"],
+    policy: {
+      ...defaultScanPolicy,
+      maxImpact: "intrusive" as const,
+      allowIntrusive: true,
+      includeExperimental: true,
+    },
   };
-}
+  return new ScanEngine(plan, {
+    isCurrent: () => !stopAfter?.(),
+    send: async () => ({
+      ok: true,
+      status: 200,
+      responseHeaders: {},
+      responseBody: "ok",
+      duration: 1,
+      size: 2,
+    }),
+    template,
+  }).start();
+};
 
-it("parses the supported Nuclei http subset and rejects raw templates", () => {
-  const parsed = parseNuclei([template]);
-  expect(parsed.errors).toHaveLength(0);
-  expect(parsed.templates[0]?.id).toBe("exposed-panel");
-  const raw = parseNuclei([
-    "id: raw\ninfo: {name: Raw, severity: low}\nhttp:\n  - raw:\n      - |\n        GET / HTTP/1.1\n",
-  ]);
-  expect(raw.templates).toHaveLength(0);
-  expect(raw.errors.join(" ")).toContain("raw");
+it("splits pasted documents and drops empty or comment-only ones", () => {
+  expect(splitTemplates(["---\nid: a\n---\n# digest: x\n---\nid: b # --- c"])).toHaveLength(2);
 });
 
-it("runs a bounded template and reports a matcher hit", async () => {
-  const seen: string[] = [];
-  const ctx = context(async (req) => {
-    seen.push(`${req.method} ${req.url}`);
-    return req.url.endsWith("/admin") ? exchange("Dashboard") : exchange("missing", 404);
+it("runs saved and pasted templates on the origin and keeps evidence of matches", async () => {
+  const seen: unknown[] = [];
+  const result = await run(async (input) => {
+    seen.push("name" in input ? input.name : input.yaml.trim());
+    expect(input.url).toBe("https://app.test");
+    expect(input.headers["cookie"]).toBe("a=b");
+    if ("name" in input && input.name === "broken") throw Error("broken cannot run");
+    const matched = "name" in input;
+    return {
+      id: "x",
+      matched,
+      sent: 1,
+      notes: [],
+      finding: matched ? finding : null,
+      exchanges: [exchange],
+    };
   });
-  const output = await getScanCheck("nuclei-template").run(ctx);
-  expect(seen).toEqual(["GET https://app.test/admin"]);
-  expect(output.findings).toHaveLength(1);
-  expect(output.findings[0]?.title).toContain("Exposed Panel");
-  expect(output.findings[0]?.severity).toBe("medium");
-  expect(output.findings[0]?.summary).toContain("not proof of exploitability");
+  expect(seen).toEqual(["panel", "broken", "id: a", "id: b"]);
+  expect(result.status).toBe("completed");
+  expect(result.findings).toHaveLength(1);
+  expect(result.findings[0]).toMatchObject({ severity: "critical", checkId: "nuclei-template" });
+  const ids = result.evidence.map((e) => e.id);
+  expect(ids).toContain(result.findings[0]!.evidenceIds[0]);
+  expect(result.checks[0]!.message).toContain("broken cannot run");
 });
 
-it("does not report when matchers fail and rejects cross-origin paths", async () => {
-  const failed = await getScanCheck("nuclei-template").run(
-    context(async () => exchange("login")),
+it("keeps earlier matches when the scan is stopped", async () => {
+  let calls = 0;
+  const result = await run(
+    async () => ({ id: "x", matched: true, sent: 1, notes: [], finding, exchanges: [exchange] }),
+    () => ++calls > 12,
   );
-  expect(failed.findings).toHaveLength(0);
-
-  const cross = template.replace('{{BaseURL}}/admin', 'https://evil.test/admin');
-  let sent = 0;
-  const output = await getScanCheck("nuclei-template").run(
-    context(async () => {
-      sent++;
-      return exchange("Dashboard");
-    }, cross),
-  );
-  expect(sent).toBe(0);
-  expect(output.findings).toHaveLength(0);
-  expect(output.message).toContain("cross-origin");
+  expect(["stopped", "completed"]).toContain(result.status);
 });

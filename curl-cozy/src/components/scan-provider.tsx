@@ -13,6 +13,7 @@ import {
   publishJwtKey,
   pollOastProbe,
 } from "@/lib/scan-api";
+import { executeTemplate } from "@/lib/templates-api";
 import { useInspector } from "./inspector";
 import { useAuthProfiles } from "./auth-profiles-provider";
 import { ScanContext as Context } from "@/lib/scan-context";
@@ -134,14 +135,14 @@ export function ScanProvider({ children }: { children: ReactNode }) {
     // Observed traffic is inspected exactly as captured. Active scans snapshot the chosen profile once.
     const identity =
       plan.mode !== "passive" || !plan.observed ? auth.createSession(profileId, variables) : null;
-    const templates =
-      plan.mode !== "passive" && plan.nucleiTemplates?.length
-        ? [...new Set([...plan.checks, "nuclei-template" as const])]
-        : plan.checks;
+    const withTemplates =
+      plan.mode !== "passive" && !!(plan.nucleiTemplates?.length || plan.templateNames?.length);
     const prepared = {
       ...structuredClone(plan),
-      checks: templates,
-      ...(plan.mode !== "passive" && plan.nucleiTemplates?.length
+      checks: withTemplates
+        ? [...new Set([...plan.checks, "nuclei-template" as const])]
+        : plan.checks,
+      ...(withTemplates
         ? {
             policy: {
               ...(plan.policy ?? defaultScanPolicy),
@@ -176,6 +177,7 @@ export function ScanProvider({ children }: { children: ReactNode }) {
           jsEndpoints: () =>
             fetchJsEndpoints(workspace).then((result) => result.endpoints),
         }),
+        template: executeTemplate,
         browser: validateBrowserSnapshot,
         protocol: probeHttpProtocol,
         hostHeader: probeHostHeader,

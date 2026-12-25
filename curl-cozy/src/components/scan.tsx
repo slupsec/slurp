@@ -2,6 +2,7 @@ import { OastStatus } from "./oast-status";
 import { ScanFindingsReport } from "./scan-findings-report";
 import { DomAuditReport } from "./dom-audit-report";
 import { ScanProfilePicker } from "./scan-profiles";
+import { ScanTemplates } from "./scan-templates";
 import { ScanCoverage } from "./scan-coverage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -100,16 +101,21 @@ export function ScanView() {
   const update = (patch: Partial<ScanPlan>) => {
     if (plan) scan.updateDraft({ ...plan, ...patch });
   };
-  const applyTemplates = (value: string) => {
+  const applyTemplates = (patch: { nucleiTemplates?: string[]; templateNames?: string[] }) => {
     if (!plan) return;
-    const templates = value ? [value] : undefined;
-    const checks = value
-      ? [...new Set([...plan.checks, "nuclei-template" as const])]
-      : plan.checks.filter((id) => id !== "nuclei-template");
+    const next = {
+      nucleiTemplates: plan.nucleiTemplates,
+      templateNames: plan.templateNames,
+      ...patch,
+    };
+    const used = !!(next.nucleiTemplates?.length || next.templateNames?.length);
     update({
-      nucleiTemplates: templates,
-      checks,
-      ...(value && plan.mode !== "passive"
+      nucleiTemplates: next.nucleiTemplates?.length ? next.nucleiTemplates : undefined,
+      templateNames: next.templateNames?.length ? next.templateNames : undefined,
+      checks: used
+        ? [...new Set([...plan.checks, "nuclei-template" as const])]
+        : plan.checks.filter((id) => id !== "nuclei-template"),
+      ...(used && plan.mode !== "passive"
         ? {
             policy: {
               ...(plan.policy ?? defaultScanPolicy),
@@ -322,44 +328,12 @@ export function ScanView() {
                   )}
                 </div>
                 {plan.mode !== "passive" ? (
-                  <div className="space-y-3 rounded border p-3">
-                    <p className="text-sm font-medium">Nuclei templates (active scan)</p>
-                    <p className="text-xs text-muted-foreground">
-                      Templates are added to this active scan automatically. Supported: http
-                      GET/POST, status/word/regex/size matchers, same-origin paths and BaseURL/
-                      Hostname/Host/Port/Scheme/rand variables. Raw requests, payloads/attack,
-                      code/javascript/headless/network/dns/file protocols and cross-origin paths
-                      are rejected before sending. Maximum 5 templates and 10 requests each.
-                    </p>
-                    <input
-                      aria-label="Import Nuclei template files"
-                      className="block w-full text-xs"
-                      type="file"
-                      accept=".yaml,.yml"
-                      multiple
-                      onChange={async (e) => {
-                        const files = [...(e.target.files ?? [])];
-                        const texts = await Promise.all(files.map((file) => file.text()));
-                        const existing = (plan.nucleiTemplates ?? []).join("\n---\n");
-                        const combined = [existing, ...texts].filter(Boolean).join("\n---\n");
-                        applyTemplates(combined);
-                        e.target.value = "";
-                      }}
-                    />
-                    <textarea
-                      aria-label="Nuclei template YAML"
-                      className={`${input} w-full min-h-40 font-mono text-xs`}
-                      placeholder={"id: example\ninfo:\n  name: Example\n  severity: info\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}/\"]\n    matchers:\n      - type: status\n        status: [200]"}
-                      maxLength={200000}
-                      value={(plan.nucleiTemplates ?? []).join("\n---\n")}
-                      onChange={(e) => applyTemplates(e.target.value)}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Non-empty templates automatically enable <code>nuclei-template</code> and the
-                      intrusive policy. Only the selected origin is contacted; a match is a
-                      detection, not proof of exploitability. Enable sending requests below.
-                    </p>
-                  </div>
+                  <ScanTemplates
+                    names={plan.templateNames ?? []}
+                    yaml={(plan.nucleiTemplates ?? []).join("\n---\n")}
+                    onNames={(templateNames) => applyTemplates({ templateNames })}
+                    onYaml={(text) => applyTemplates({ nucleiTemplates: text ? [text] : [] })}
+                  />
                 ) : (
                   <p className="rounded border p-3 text-xs text-muted-foreground">
                     Nuclei templates run only in active scans.

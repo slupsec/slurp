@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AutomaticAudit } from "../components/automatic-audit";
-const api = vi.hoisted(() => ({ fetch: vi.fn(), set: vi.fn() }));
-vi.mock("../lib/scan-api", () => ({ fetchAutomaticAudit: api.fetch, setAutomaticAudit: api.set }));
+const api = vi.hoisted(() => ({ fetch: vi.fn(), set: vi.fn(), templates: vi.fn() }));
+vi.mock("../lib/scan-api", () => ({ fetchAutomaticAudit: api.fetch, setAutomaticAudit: api.set, setAutomaticTemplates: api.templates }));
 const status = { enabled: true, active: 1, queued: 2, completed: 3, skipped: 0, errors: 0 };
 beforeEach(() => { vi.clearAllMocks(); api.fetch.mockResolvedValue(status); });
 it("loads backend status and pauses scheduling", async () => {
@@ -19,4 +19,14 @@ it("surfaces control failures without claiming success", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Pause automatic audit" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("permission denied");
   expect(screen.getByRole("status")).toHaveTextContent("Enabled");
+});
+it("switches scan templates and says when they wait for a scope", async () => {
+  api.fetch.mockResolvedValue({ ...status, templates: { enabled: true, scoped: false } });
+  api.templates.mockResolvedValue({ ...status, templates: { enabled: false, scoped: false } });
+  render(<AutomaticAudit />);
+  expect(await screen.findByText(/Waiting for a Target Scope/)).toBeVisible();
+  fireEvent.click(screen.getByRole("switch", { name: "Run scan templates automatically" }));
+  await waitFor(() => expect(api.templates).toHaveBeenCalledWith(false));
+  await waitFor(() => expect(screen.getByRole("switch")).not.toBeChecked());
+  expect(api.set).not.toHaveBeenCalled();
 });

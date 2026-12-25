@@ -23,12 +23,19 @@ export interface AutomaticAuditStatus {
   completed: number;
   skipped: number;
   errors: number;
+  /** Scan templates in the audit; `scoped` is false until the Target Scope lists a host. */
+  templates?: { enabled: boolean; scoped: boolean };
 }
 export const fetchAutomaticAudit = () => apiFetch<AutomaticAuditStatus>("/api/scan/automatic");
 export const setAutomaticAudit = (enabled: boolean) =>
   apiFetch<AutomaticAuditStatus>("/api/scan/automatic", {
     method: "PUT",
     body: JSON.stringify({ enabled }),
+  });
+export const setAutomaticTemplates = (templates: boolean) =>
+  apiFetch<AutomaticAuditStatus>("/api/scan/automatic", {
+    method: "PUT",
+    body: JSON.stringify({ templates }),
   });
 export interface ScanSummary {
   id: string;

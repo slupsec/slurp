@@ -40,6 +40,10 @@ pub mod origin;
 pub mod race_sender;
 pub mod agents;
 pub mod reports;
+mod nuclei;
+mod nuclei_dsl;
+pub mod scan_templates;
+mod auto_templates;
 pub mod replay;
 pub mod http_sender;
 mod http_target;
@@ -75,6 +79,8 @@ pub async fn start(addr: SocketAddr, storage: Arc<TrafficStorage>, intercept: Ar
 pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorage>, intercept: Arc<Intercept>, proxy_control: proxy_core::ProxyControl, certificate: certificate::PublicCaCertificate, access: access::ApiAccess) -> Result<()> {
     let (audit, _audit_runtime) = auto_audit::start(storage.clone(), intercept.clone());
     let (oast, _oast_runtime) = oast::start().await;
+    let templates = scan_templates::TemplateStore::load_default();
+    let _template_runtime = auto_templates::start(storage.clone(), intercept.clone(), audit.clone(), templates.clone(), oast.clone());
     let origins = origin::AllowedOrigins::from_env(listener.local_addr()?);
     let cors = CorsLayer::new()
         .allow_origin(origins.cors_predicate())
@@ -91,6 +97,11 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         .route("/api/scan/oast/keys", post(oast::issue_key))
         .route("/api/scan/oast/probes/:id", get(oast::poll))
         .route("/api/scan/automatic", get(auto_audit::status).put(auto_audit::settings))
+        .route("/api/scan-templates", get(scan_templates::list).post(scan_templates::create))
+        .route("/api/scan-templates/validate", post(scan_templates::validate))
+        .route("/api/scan-templates/execute", post(scan_templates::execute))
+        .route("/api/scan-templates/:name", get(scan_templates::get).put(scan_templates::update).delete(scan_templates::delete))
+        .route("/api/workspaces/:id/scan-templates/run", get(scan_templates::job).post(scan_templates::start).delete(scan_templates::stop))
         .route("/api/ca.crt", get(certificate::download))
         .route("/api/browser", get(browser_control::status))
         .route("/api/browser/open", post(browser_control::open))
@@ -205,6 +216,8 @@ pub async fn serve(listener: tokio::net::TcpListener, storage: Arc<TrafficStorag
         .layer(Extension(ai_settings::AiStore::load_default()))
         .layer(Extension(ai_chats::ChatStore::load_default()))
         .layer(Extension(agents::AgentJobs::default()))
+        .layer(Extension(templates))
+        .layer(Extension(scan_templates::TemplateJobs::default()))
         .with_state(storage);
 
     info!("🌐 Web server listening on http://{}", listener.local_addr()?);

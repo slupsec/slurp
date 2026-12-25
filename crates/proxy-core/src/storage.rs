@@ -1674,6 +1674,14 @@ impl TrafficStorage {
         let db = self.lock_for(Some(workspace))?;
         Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM scan_runs, json_each(scan_runs.data,'$.checks') AS c WHERE workspace_id=?1 AND json_extract(data,'$.origin')='automatic' AND json_extract(data,'$.auditKey')=?2 AND json_extract(c.value,'$.checkId')=?3 AND json_extract(c.value,'$.status') IN ('passed','findings'))", params![workspace,key,check], |r| r.get(0))?)
     }
+    /// Keys of the scan templates that saved runs with this id prefix have already covered.
+    pub fn automatic_template_keys(&self, workspace: &str, prefix: &str) -> Result<std::collections::HashSet<String>> {
+        let db = self.lock_for(Some(workspace))?;
+        // `~` sorts after every character used in run ids, so this is a primary key range.
+        let mut query = db.prepare("SELECT k.value FROM scan_runs r,json_each(r.data,'$.templateKeys') k WHERE r.workspace_id=?1 AND r.id>=?2 AND r.id<?2||'~'")?;
+        let rows = query.query_map(params![workspace, prefix], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
     pub fn get_scan_run(&self,workspace:&str,id:&str)->Result<Option<serde_json::Value>>{
         let db=self.lock_for(Some(workspace))?;let raw:Option<String>=db.query_row("SELECT data FROM scan_runs WHERE workspace_id=?1 AND id=?2",params![workspace,id],|r|r.get(0)).optional()?;raw.map(|s|serde_json::from_str(&s).map_err(Into::into)).transpose()
     }

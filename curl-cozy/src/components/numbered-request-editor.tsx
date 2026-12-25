@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-export function NumberedRequestEditor({ value, onChange, invalid }: { value: string; onChange: (value: string) => void; invalid: boolean }) {
+export function NumberedRequestEditor({ value, onChange, invalid, label = 'Raw request' }: { label?: string; value: string; onChange: (value: string) => void; invalid: boolean }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 400 });
   useEffect(() => {
@@ -19,7 +19,7 @@ export function NumberedRequestEditor({ value, onChange, invalid }: { value: str
     <div aria-hidden="true" data-testid="raw-request-line-numbers" className="relative shrink-0 select-none overflow-hidden border-r border-border text-right text-muted-foreground" style={{ width: `${Math.max(3, String(count).length) + 2}ch` }}>
       {Array.from({ length: end - start }, (_, offset) => { const index = start + offset; return <span key={index} className="absolute inset-x-0 pr-2" style={{ top: 12 + index * 24 - viewport.top, height: 24 }}>{index + 1}</span>; })}
     </div>
-    <textarea ref={input} aria-label="Raw request" aria-invalid={invalid} className="min-h-0 min-w-0 flex-1 resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-xs leading-6 outline-none" value={value}
+    <textarea ref={input} aria-label={label} aria-invalid={invalid} className="min-h-0 min-w-0 flex-1 resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-xs leading-6 outline-none" value={value}
       onChange={event => onChange(event.target.value)} onScroll={event => setViewport({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight || 400 })}
       spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off"/>
   </div>;

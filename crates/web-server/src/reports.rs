@@ -93,7 +93,7 @@ pub(crate) fn classify(check_id: &str, title: &str) -> Class {
             "An attacker can execute commands on the server with the application's privileges, read its secrets and data, and use the host to reach internal systems.",
         );
     }
-    if has(&["ssti", "template", "twig"]) {
+    if has(&["ssti", "template-injection", "twig"]) {
         return class(
             Some(1336),
             "Improper Neutralization of Special Elements Used in a Template Engine",
@@ -380,6 +380,34 @@ pub(crate) fn classify_title(title: &str) -> Class {
     }
 }
 
+fn template_cwe(template: &Value) -> Option<u64> {
+    template["cwe"].as_str()?.trim().to_ascii_uppercase().strip_prefix("CWE-")?.parse().ok()
+}
+/// A template finding is classed by the CWE the template states, else by its title.
+fn classify_template(template: &Value, title: &str) -> Class {
+    let check = match template_cwe(template) {
+        Some(22 | 23 | 35 | 36 | 73 | 98) => "path-traversal",
+        Some(77 | 78 | 94 | 95) => "command-injection",
+        Some(79 | 80) => "xss",
+        Some(89) => "sql-injection",
+        Some(943) => "nosql-injection",
+        Some(1336) => "ssti",
+        Some(611) => "xxe",
+        Some(918) => "oast-ssrf",
+        Some(601) => "open-redirect",
+        Some(639) => "idor",
+        Some(284 | 285 | 287 | 288 | 306 | 862 | 863) => "auth-access",
+        Some(434) => "file-upload",
+        Some(200 | 209) => "error-disclosure",
+        Some(_) => "nuclei",
+        None => {
+            let found = classify_title(title.trim_start_matches("[Nuclei] "));
+            return if found.cwe.is_some() { found } else { classify("nuclei", "") };
+        }
+    };
+    classify(check, "")
+}
+
 /// Complete CVSS vector for a class: PR is N when the evidence request carried no credentials.
 fn vector_for(class: &Class, authenticated: bool) -> Option<String> {
     class.vector.map(|rest| {
@@ -473,7 +501,10 @@ fn item_from_finding(loaded: &Loaded, run_id: &str, verification_override: Optio
     let (run, finding) = (&loaded.run, &loaded.finding);
     let check_id = finding["checkId"].as_str().unwrap_or("");
     let title = clip(&finding["title"], 300);
-    let class = classify(check_id, &title);
+    let class = match finding["template"].as_object() {
+        Some(_) => classify_template(&finding["template"], &title),
+        None => classify(check_id, &title),
+    };
     let evidence: Vec<&Value> = finding["evidenceIds"]
         .as_array()
         .into_iter()
@@ -578,7 +609,7 @@ fn item_from_finding(loaded: &Loaded, run_id: &str, verification_override: Optio
             text
         }
     };
-    json!({
+    let mut item = json!({
         "id": uuid::Uuid::new_v4().to_string(),
         "status": "draft",
         "title": title,
@@ -609,7 +640,59 @@ fn item_from_finding(loaded: &Loaded, run_id: &str, verification_override: Optio
             "label": format!("Scan: {check_id}"),
         },
         "fingerprint": finding["fingerprint"],
-    })
+    });
+    apply_template(&mut item, &finding["template"]);
+    item
+}
+
+/// A Nuclei template states its own CWE, CVSS vector and references; they beat the generic guess.
+fn apply_template(item: &mut Value, template: &Value) {
+    if !template.is_object() {
+        return;
+    }
+    let cwe = template_cwe(template);
+    let mut references: Vec<String> = Vec::new();
+    if let Some(cwe) = cwe {
+        let name = match cwe {
+            22 => "Path Traversal",
+            77 | 78 => "OS Command Injection",
+            79 => "Cross-site Scripting",
+            89 => "SQL Injection",
+            94 => "Code Injection",
+            200 => "Information Disclosure",
+            284 => "Improper Access Control",
+            287 => "Improper Authentication",
+            306 => "Missing Authentication for Critical Function",
+            352 => "Cross-Site Request Forgery",
+            434 => "Unrestricted Upload of File with Dangerous Type",
+            502 => "Deserialization of Untrusted Data",
+            601 => "Open Redirect",
+            611 => "XML External Entity Reference",
+            639 => "Authorization Bypass Through User-Controlled Key",
+            798 => "Use of Hard-coded Credentials",
+            862 => "Missing Authorization",
+            863 => "Incorrect Authorization",
+            918 => "Server-Side Request Forgery",
+            1321 => "Prototype Pollution",
+            1336 => "Server-Side Template Injection",
+            _ => "",
+        };
+        item["weakness"] = json!({ "cwe": cwe, "name": name });
+        references.push(format!("- https://cwe.mitre.org/data/definitions/{cwe}.html"));
+    }
+    if let Some((vector, score)) = template["cvss"].as_str().and_then(|v| cvss31(v).map(|s| (v.trim(), s))) {
+        item["cvss"] = json!({ "vector": vector, "score": score });
+        item["severity"] = json!(rating(score));
+    }
+    if let Some(cve) = template["cve"].as_str().filter(|c| c.to_ascii_uppercase().starts_with("CVE-")) {
+        references.push(format!("- https://nvd.nist.gov/vuln/detail/{}", cve.to_ascii_uppercase()));
+    }
+    let links = template["references"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    references.extend(links.filter(|l| l.starts_with("http")).take(15).map(|l| format!("- {}", truncate(l, 400))));
+    references.dedup();
+    if !references.is_empty() {
+        item["references"] = json!(references.join("\n"));
+    }
 }
 
 /// Markdown sections of an agent report, keyed by lowercase heading.
@@ -1444,5 +1527,27 @@ mod tests {
         assert!(md.contains("# Acme — vulnerability report") && md.contains("# 1. IDOR on orders"));
         let only = render_bundle(&document, Some(&["a".to_string()]), "bugcrowd");
         assert!(!only.contains("IDOR on orders"));
+    }
+
+    #[test]
+    fn a_nuclei_template_brings_its_own_classification() {
+        let mut item = json!({"weakness": {"cwe": 1395, "name": "x"}, "cvss": {"vector": null, "score": null}, "severity": "info", "references": ""});
+        apply_template(&mut item, &json!({"id": "a", "cwe": "cwe-22", "cve": "CVE-2021-43798", "cvss": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "references": ["https://example.test/a", "javascript:x"]}));
+        assert_eq!(item["weakness"], json!({"cwe": 22, "name": "Path Traversal"}));
+        assert_eq!((item["severity"].as_str(), item["cvss"]["score"].as_f64()), (Some("high"), Some(7.5)));
+        let references = item["references"].as_str().unwrap();
+        assert!(references.contains("CVE-2021-43798") && references.contains("example.test/a") && !references.contains("javascript"));
+        for (cwe, title, wanted) in [
+            ("CWE-22", "[Nuclei] Files", Some(22)),
+            ("CWE-306", "[Nuclei] Users", Some(285)),
+            ("", "[Nuclei] Projects - SQL Injection", Some(89)),
+            ("", "[Nuclei] Grafana version template", Some(1395)),
+            ("CWE-1104", "[Nuclei] Old library", Some(1395)),
+        ] {
+            assert_eq!(classify_template(&json!({"cwe": cwe}), title).cwe, wanted, "{cwe} {title}");
+        }
+        let before = item.clone();
+        apply_template(&mut item, &Value::Null);
+        assert_eq!(item, before);
     }
 }

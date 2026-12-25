@@ -124,8 +124,10 @@ export interface ScanPlan {
   crawlOptions?: import("./crawler").CrawlOptions;
   /** Follow up on endpoints already extracted from captured JavaScript (requires allowSending). */
   jsEndpointScan?: boolean;
-  /** User-supplied Nuclei template YAML documents for the bounded native subset. */
+  /** Nuclei template YAML pasted for this scan only. */
   nucleiTemplates?: string[] | undefined;
+  /** Names of saved templates (Templates page) to run once against the target origin. */
+  templateNames?: string[] | undefined;
   jsEndpointOptions?: { maxEndpoints: number };
   businessReadback?: BusinessReadback | undefined;
   /** RSA SPKI/PKCS#1 public PEM or X.509 certificate PEM for algorithm-confusion verification; never a private key. */
@@ -188,6 +190,8 @@ export interface Finding {
   };
   excerpts: string[];
   remediation: string;
+  /** Set when a Nuclei template matched. */
+  template?: { id: string; cwe: string; cve: string; cvss: string; references: string[] };
 }
 export interface CheckResult {
   endpoint?: string;
@@ -222,6 +226,16 @@ export interface ScanRun {
   findings: Finding[];
   checks: CheckResult[];
 }
+export type TemplateInput = { name: string } | { yaml: string };
+/** One template executed by the Slurp server; evidence is already part of the run. */
+export interface TemplateRunResult {
+  id: string;
+  matched: boolean;
+  sent: number;
+  notes: string[];
+  evidenceIds: string[];
+  finding: Omit<Finding, "id" | "fingerprint" | "checkId" | "evidenceIds"> | null;
+}
 export interface ScanResponse extends ComparableResponse {
   setCookies?: string[];
   duration: number;
@@ -244,6 +258,8 @@ export interface ScanCheckContext {
   protocol?: (variant: ProtocolVariant, label: string) => Promise<Exchange>;
   oast?: OastClient;
   nucleiTemplates?: string[] | undefined;
+  templateNames?: string[] | undefined;
+  runTemplate?: (template: TemplateInput) => Promise<TemplateRunResult>;
   loadScript?: (url: string) => Promise<Exchange>;
   recordDomAudit?: (audit: import("./dom-audit").DomAudit) => void;
   browser?: import("./browser-checks").BrowserValidator;

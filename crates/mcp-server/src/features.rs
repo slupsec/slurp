@@ -30,6 +30,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str], rea
     if !matches!(
         name,
         "list_agents" | "get_intercept" | "set_intercept" | "set_scope" | "forward_intercepted" | "drop_intercepted" | "forward_all_intercepted"
+            | "list_scan_templates" | "get_scan_template" | "save_scan_template" | "delete_scan_template"
     ) {
         props.insert("workspace".into(), workspace_prop());
         required.insert(0, "workspace");
@@ -53,6 +54,17 @@ pub(crate) fn definitions() -> Vec<Value> {
             json!({"offset":{"type":"integer","minimum":0}}), &[], true, false),
         tool("get_scan_run", "Read one saved scan run: its plan, every check's outcome and the findings with evidence (long evidence is shortened).",
             json!({"run_id":{"type":"string"}}), &["run_id"], true, false),
+        // Scan templates
+        tool("list_scan_templates", "List the tester's scan templates (Nuclei-format YAML files on the Templates page): id, severity, tags, whether each is enabled and can run, and why not. Filter with search.",
+            json!({"search":{"type":"string","description":"Text in id, name, tags or CVE"}}), &[], true, false),
+        tool("get_scan_template", "Read one scan template with its YAML.", json!({"template":{"type":"string","description":"Template id"}}), &["template"], true, false),
+        tool("save_scan_template", "Add or replace a scan template. yaml is one Nuclei HTTP template: id, info (name, author, severity, tags, reference, classification) and http with method/path or raw requests, payloads, matchers (status, word, regex, size, binary, dsl) and extractors (regex, kval, json, dsl). The file is named after id. An existing id is only replaced with overwrite. dry_run checks the YAML without saving. The result lists problems that stop it from running. Write matchers specific enough that an ordinary page cannot match. Unless enabled is false, the automatic audit also runs the template on captured hosts listed in the Target Scope.",
+            json!({"yaml":{"type":"string"},"overwrite":{"type":"boolean"},"enabled":{"type":"boolean"},"dry_run":{"type":"boolean"}}), &["yaml"], false, false),
+        tool("delete_scan_template", "Delete a scan template file.", json!({"template":{"type":"string"}}), &["template"], false, true),
+        tool("run_scan_templates", "Run scan templates against one base URL and wait for the result (default 25 s; call get_template_run if it is still running). Sends requests to the target, so only use targets the user is authorized to test. Defaults to every enabled template. profile names an auth profile whose headers and cookies are sent. Matches are saved to the Scan Dashboard.",
+            json!({"url":{"type":"string","description":"Base URL, e.g. https://app.example.com"},"templates":{"type":"array","items":{"type":"string"},"description":"Template ids"},"profile":{"type":"string"},"rate":{"type":"integer","minimum":1,"maximum":50,"description":"Requests per second (default 10)"},"wait_seconds":{"type":"integer","minimum":0,"maximum":30}}), &["url"], false, true),
+        tool("get_template_run", "Read the current or last template run of a workspace: progress, matches and notes. stop ends it; what was found so far is saved.",
+            json!({"stop":{"type":"boolean"},"wait_seconds":{"type":"integer","minimum":0,"maximum":30}}), &[], false, false),
         // AI Agents
         tool("list_agents", "List Slurp's AI Agents: built-in (recon, planner, verifier, payloads, reporter) and the tester's custom agents, with what each reads and produces and its model. Never includes API keys.",
             json!({}), &[], true, false),
@@ -338,6 +350,34 @@ async fn run(backend: &Backend, name: &str, args: &Value) -> Result<String> {
                 })
                 .collect();
             return pretty(&json!({"agents": agents, "builtinStages": BUILT_IN_AGENTS.iter().map(|(a, _)| *a).collect::<Vec<_>>()}));
+        }
+        "list_scan_templates" => {
+            let all = backend.get("/api/scan-templates", &[]).await?;
+            let wanted = text_arg(args, "search").unwrap_or("").to_lowercase();
+            let rows: Vec<Value> = all["templates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| format!("{} {} {} {}", t["id"], t["name"], t["tags"], t["cve"]).to_lowercase().contains(&wanted))
+                .map(|t| json!({"id": t["file"], "name": t["name"], "severity": t["severity"], "tags": t["tags"], "enabled": t["enabled"], "runnable": t["runnable"], "problems": t["problems"]}))
+                .collect();
+            return pretty(&json!({"directory": all["directory"], "count": rows.len(), "templates": rows}));
+        }
+        "get_scan_template" => return pretty(&backend.get(&format!("/api/scan-templates/{}", id_arg(args, "template")?), &[]).await?),
+        "save_scan_template" => {
+            let yaml = args.get("yaml").and_then(Value::as_str).ok_or_else(|| anyhow!("yaml is required"))?;
+            if args["dry_run"] == true {
+                return pretty(&backend.write(Method::POST, "/api/scan-templates/validate", &json!({"yaml": yaml})).await?);
+            }
+            let mut saved = backend.write(Method::POST, "/api/scan-templates", &json!({"yaml": yaml, "overwrite": args["overwrite"] == true})).await?;
+            if let Some(enabled) = args.get("enabled").and_then(Value::as_bool) {
+                saved = backend.write(Method::PUT, &format!("/api/scan-templates/{}", id_arg(&saved, "id")?), &json!({"enabled": enabled})).await?;
+            }
+            return pretty(&saved);
+        }
+        "delete_scan_template" => {
+            let id = id_arg(args, "template")?;
+            return pretty(&backend.write(Method::DELETE, &format!("/api/scan-templates/{id}"), &Value::Null).await?);
         }
         "get_intercept" => return pretty(&backend.get("/api/intercept", &[]).await?),
         "set_intercept" => {
@@ -671,8 +711,37 @@ async fn run(backend: &Backend, name: &str, args: &Value) -> Result<String> {
             let text = exported["markdown"].as_str().unwrap_or("").to_string();
             Ok(if text.len() > MAX_OUTPUT { format!("{}\n… (cut: export fewer item_ids)", &text[..text.floor_char_boundary(MAX_OUTPUT)]) } else { text })
         }
+        "run_scan_templates" => {
+            let body: Map<String, Value> = ["url", "templates", "profile", "rate"].iter().filter_map(|k| Some((k.to_string(), args.get(*k)?.clone()))).collect();
+            backend.write(Method::POST, &format!("{base}/scan-templates/run"), &Value::Object(body)).await?;
+            template_run(backend, &base, args["wait_seconds"].as_u64().unwrap_or(25)).await
+        }
+        "get_template_run" => {
+            if args["stop"] == true {
+                backend.write(Method::DELETE, &format!("{base}/scan-templates/run"), &Value::Null).await?;
+            }
+            template_run(backend, &base, args["wait_seconds"].as_u64().unwrap_or(0)).await
+        }
         "send_group" => send_group(backend, &base, args).await,
         other => Err(anyhow!("unknown tool: {other}")),
+    }
+}
+
+/// Waits for the workspace's template run, then reports what matched and what could not be tested.
+async fn template_run(backend: &Backend, base: &str, wait: u64) -> Result<String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(wait.min(30));
+    loop {
+        let mut job = backend.get(&format!("{base}/scan-templates/run"), &[]).await?;
+        if job.is_null() {
+            return Ok("No templates have run in this workspace since Slurp started.".into());
+        }
+        if job["status"] != "running" || std::time::Instant::now() >= until {
+            if let Some(results) = job["results"].as_array_mut() {
+                results.retain(|r| r["matched"] == true || r["notes"].as_array().is_some_and(|n| !n.is_empty()));
+            }
+            return pretty(&job);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
 }
 

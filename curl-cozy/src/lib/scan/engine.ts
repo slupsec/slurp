@@ -212,6 +212,19 @@ export interface ScanDependencies {
     options?: { timeoutMs: number },
   ) => Promise<({ ok: true } & ScanResponse) | { ok: false; error: string }>;
   allowCrawlUrl?: (url: string) => boolean;
+  /** Runs one Nuclei-format template on the server. */
+  template?: (
+    input: import("./types").TemplateInput & {
+      url: string;
+      headers: Record<string, string>;
+      timeoutMs: number;
+      delayMs: number;
+    },
+  ) => Promise<
+    Omit<import("./types").TemplateRunResult, "evidenceIds"> & {
+      exchanges: Omit<ScanEvidence, "id">[];
+    }
+  >;
   /** Endpoints already extracted from captured JavaScript by the automatic audit. */
   jsEndpoints?: () => Promise<DiscoveredEndpoint[]>;
   isCurrent: () => boolean;
@@ -529,6 +542,49 @@ export class ScanEngine {
       this.deps.receive?.(request.url, response.setCookies ?? []);
     return exchange;
   };
+  /** The server runs the template against the target origin; its evidence joins this run. */
+  private async runTemplate(template: import("./types").TemplateInput) {
+    if (!this.original.allowSending || this.original.mode === "passive")
+      throw Error("This scan cannot send requests.");
+    await this.ready();
+    const result = await this.deps
+      .template!({
+      ...template,
+      url: new URL(this.original.request.url).origin,
+      headers: this.original.request.headers,
+      timeoutMs: (this.original.policy ?? defaultScanPolicy).requestTimeoutMs,
+      delayMs: Math.ceil(Math.max(1000 / this.original.rate, this.original.delay)),
+    })
+      // A template that cannot run is a note on the check, not the end of the scan.
+      .catch((error: unknown) => ({
+        id: "name" in template ? template.name : "pasted template",
+        matched: false,
+        sent: 0,
+        notes: [error instanceof Error ? error.message : "failed"],
+        finding: null,
+        exchanges: [],
+      }));
+    this.nextTime = Date.now() + Math.max(1000 / this.original.rate, this.original.delay);
+    const evidence = result.matched
+      ? result.exchanges.map((exchange) => ({ ...exchange, id: flowId() }))
+      : [];
+    const bytes = new TextEncoder().encode(JSON.stringify(evidence)).length;
+    if (this.state.bytes + bytes > 8_000_000) throw new Halt("Scan evidence budget reached.");
+    this.emit({
+      sent: this.state.sent + result.sent,
+      evidence: [...this.state.evidence, ...evidence],
+      bytes: this.state.bytes + bytes,
+    });
+    this.guard();
+    return {
+      id: result.id,
+      matched: result.matched,
+      sent: result.sent,
+      notes: result.notes,
+      finding: result.finding,
+      evidenceIds: evidence.map((e) => e.id),
+    };
+  }
   private parametersForCheck(id: string): (import("./types").ScanParameter | undefined)[] {
     if (id === "business-negative" || id === "business-dates") {
       const kind = id === "business-negative" ? "number" : "date";
@@ -594,14 +650,20 @@ export class ScanEngine {
         businessReadback: _readback,
         observed: _observed,
         crawlOptions: _limits,
+        // Templates test the origin, so the original request runs them once.
+        nucleiTemplates: _templates,
+        templateNames: _names,
         ...settings
       } = this.original;
+      const checks = settings.checks.filter((id) => id !== "nuclei-template");
+      if (!checks.length) continue;
       if (this.state.bytes + 256000 > 8_000_000)
         throw new Halt("Crawl scan evidence budget reached.");
       const base = this.run;
       const child = new ScanEngine(
         {
           ...settings,
+          checks,
           crawlBeforeScan: false,
           request: page.request,
           observed: {
@@ -1295,6 +1357,12 @@ export class ScanEngine {
               ...(this.original.nucleiTemplates && {
                 nucleiTemplates: this.original.nucleiTemplates,
               }),
+              ...(this.original.templateNames && { templateNames: this.original.templateNames }),
+              ...(id === "nuclei-template" &&
+                this.deps.template && {
+                  runTemplate: (template: import("./types").TemplateInput) =>
+                    this.runTemplate(template),
+                }),
               probe: check.active
                 ? (request, label) =>
                     this.probe(
@@ -1337,9 +1405,6 @@ export class ScanEngine {
                 ...(baselines[0] && { baselineId: baselines[0].evidence.id }),
                 checkId: id,
                 ...(parameter && { parameter }),
-              ...(this.original.nucleiTemplates && {
-                nucleiTemplates: this.original.nucleiTemplates,
-              }),
                 fingerprint: JSON.stringify([
                   this.original.request.method,
                   endpoint.origin,

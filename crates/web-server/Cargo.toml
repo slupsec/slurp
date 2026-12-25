@@ -30,6 +30,8 @@ tempfile = "3"
 tokio-rustls = { workspace = true }
 webpki-roots = "1"
 regex-automata = "0.4"
+serde_yaml_ng = "0.10"
+md-5 = "0.10"
 
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 flate2 = "1"

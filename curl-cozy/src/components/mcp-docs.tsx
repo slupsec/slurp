@@ -63,6 +63,8 @@ const TOOLS: { name: string; summary: string; params: string; destructive?: bool
   { name: 'send_group', summary: 'Send 2-30 saved Replay tabs at the same moment to test race conditions.', params: 'workspace, tab_ids, timeout_ms', destructive: true },
   { name: 'list_report_items, get_report_item, export_report', summary: 'Read the Reports page: items with severity, CWE and VRT, one item in full or rendered for HackerOne or Bugcrowd, or every item as one Markdown report.', params: 'workspace, item_id, format, item_ids, status' },
   { name: 'add_to_report, update_report_item', summary: 'Send scan findings, AI Report writer drafts or a report you wrote to the Reports page, and edit items. The tester reviews every item before submitting.', params: 'workspace, findings, agent_reports, manual, item_id, fields' },
+  { name: 'list_scan_templates, get_scan_template, save_scan_template, delete_scan_template', summary: 'Manage the Nuclei-format YAML templates on the Templates page. Saving checks the YAML and says what would stop it from running.', params: 'template, yaml, overwrite, enabled, dry_run, search', destructive: true },
+  { name: 'run_scan_templates, get_template_run', summary: 'Run templates against a base URL, optionally with an auth profile, and follow or stop the run. Matches are saved to the Scan Dashboard.', params: 'workspace, url, templates, profile, rate, wait_seconds, stop', destructive: true },
   { name: 'browser_*', summary: 'Drive the Slurp browser: open, navigate, read, click, type, screenshot, close.', params: 'url, selector, text, …' },
 ];
 

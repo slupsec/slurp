@@ -296,6 +296,43 @@ async fn read_response(
     }
 }
 
+/// Send one request whose target is written exactly as given (no dot-segment or percent-encoding
+/// normalization), for scan templates. Framing headers are always set here; `Host` may be overridden.
+pub(crate) async fn send_exact(url: &reqwest::Url, method: &str, target: &str, headers: &[(String, String)], body: &str, timeout: Duration) -> Result<Value, String> {
+    if !target.starts_with('/') || target.bytes().any(|c| c <= b' ' || c >= 0x7f) {
+        return Err("Invalid request target".into());
+    }
+    let host = url.host_str().ok_or("Missing host")?;
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    let host_header = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map(|(_, v)| v.as_str()).unwrap_or(&authority);
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {host_header}\r\n");
+    for (name, value) in headers {
+        reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| format!("Invalid header name: {name}"))?;
+        reqwest::header::HeaderValue::from_str(value).map_err(|_| format!("Invalid value for header {name}"))?;
+        if !["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "expect", "upgrade", "te", "trailer", "keep-alive"].contains(&name.to_ascii_lowercase().as_str()) {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    reqwest::header::HeaderValue::from_str(host_header).map_err(|_| "Invalid Host header")?;
+    if !body.is_empty() || ["POST", "PUT", "PATCH"].contains(&method) {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body.as_bytes());
+    let exchange = async {
+        let mut stream = connect(url).await?;
+        let sent = Instant::now();
+        stream.write_all(&bytes).await.map_err(|e| e.to_string())?;
+        stream.flush().await.map_err(|e| e.to_string())?;
+        read_response(&mut stream, method == "HEAD", sent).await
+    };
+    tokio::time::timeout(timeout, exchange).await.unwrap_or_else(|_| Err("Request timed out".into()))
+}
+
 struct Slot {
     stream: Option<Box<dyn Stream>>,
     wire: Vec<u8>,

@@ -23,6 +23,7 @@ import { Route as ReplayRouteImport } from './routes/replay'
 import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as ScopeRouteImport } from './routes/scope'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as ToolsRouteImport } from './routes/tools'
 import { Route as WorkspacesRouteImport } from './routes/workspaces'
 
@@ -96,6 +97,11 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TemplatesRoute = TemplatesRouteImport.update({
+  id: '/templates',
+  path: '/templates',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ToolsRoute = ToolsRouteImport.update({
   id: '/tools',
   path: '/tools',
@@ -122,6 +128,7 @@ export interface FileRoutesByFullPath {
   '/reports': typeof ReportsRoute
   '/scope': typeof ScopeRoute
   '/settings': typeof SettingsRoute
+  '/templates': typeof TemplatesRoute
   '/tools': typeof ToolsRoute
   '/workspaces': typeof WorkspacesRoute
 }
@@ -140,6 +147,7 @@ export interface FileRoutesByTo {
   '/reports': typeof ReportsRoute
   '/scope': typeof ScopeRoute
   '/settings': typeof SettingsRoute
+  '/templates': typeof TemplatesRoute
   '/tools': typeof ToolsRoute
   '/workspaces': typeof WorkspacesRoute
 }
@@ -159,6 +167,7 @@ export interface FileRoutesById {
   '/reports': typeof ReportsRoute
   '/scope': typeof ScopeRoute
   '/settings': typeof SettingsRoute
+  '/templates': typeof TemplatesRoute
   '/tools': typeof ToolsRoute
   '/workspaces': typeof WorkspacesRoute
 }
@@ -179,6 +188,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/scope'
     | '/settings'
+    | '/templates'
     | '/tools'
     | '/workspaces'
   fileRoutesByTo: FileRoutesByTo
@@ -197,6 +207,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/scope'
     | '/settings'
+    | '/templates'
     | '/tools'
     | '/workspaces'
   id:
@@ -215,6 +226,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/scope'
     | '/settings'
+    | '/templates'
     | '/tools'
     | '/workspaces'
   fileRoutesById: FileRoutesById
@@ -234,6 +246,7 @@ export interface RootRouteChildren {
   ReportsRoute: typeof ReportsRoute
   ScopeRoute: typeof ScopeRoute
   SettingsRoute: typeof SettingsRoute
+  TemplatesRoute: typeof TemplatesRoute
   ToolsRoute: typeof ToolsRoute
   WorkspacesRoute: typeof WorkspacesRoute
 }
@@ -338,6 +351,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/templates': {
+      id: '/templates'
+      path: '/templates'
+      fullPath: '/templates'
+      preLoaderRoute: typeof TemplatesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tools': {
       id: '/tools'
       path: '/tools'
@@ -370,6 +390,7 @@ const rootRouteChildren: RootRouteChildren = {
   ReportsRoute: ReportsRoute,
   ScopeRoute: ScopeRoute,
   SettingsRoute: SettingsRoute,
+  TemplatesRoute: TemplatesRoute,
   ToolsRoute: ToolsRoute,
   WorkspacesRoute: WorkspacesRoute,
 }

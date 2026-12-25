@@ -21,6 +21,7 @@ fn asset_path(path: &str) -> Option<&str> {
         "flows",
         "agents",
         "reports",
+        "templates",
         "graphql",
         "profiles",
         "matrix",
@@ -104,7 +105,7 @@ mod tests {
     use super::*;
     #[test]
     fn fallback_only_serves_known_ui_paths() {
-        for path in ["/dashboard", "/replay/", "/", "/agents", "/reports", "/graphql"] {
+        for path in ["/dashboard", "/replay/", "/", "/agents", "/reports", "/templates", "/graphql"] {
             assert_eq!(asset_path(path), Some("index.html"));
         }
         for path in [
